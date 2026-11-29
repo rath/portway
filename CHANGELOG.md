@@ -7,6 +7,8 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-11-29
+
 ### Added
 
 - Support Antigravity CLI (`agy`) in `portway setup` and `portway doctor`
@@ -544,7 +546,8 @@ The first public release.
   FAQ; the request compression protocol; a security policy; and contribution
   guidelines.
 
-[Unreleased]: https://github.com/rath/portway/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/rath/portway/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/rath/portway/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/rath/portway/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/rath/portway/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/rath/portway/compare/v0.4.0...v0.4.1
