@@ -1,9 +1,9 @@
 # Guided CLI setup
 
-The Portway plugin helps you connect Codex or Claude Code without editing
-configuration files yourself. It asks which client and server to use, runs
-Portway's setup command, and checks the connection. Your existing login and
-model preferences are kept.
+The Portway plugin helps you connect Codex, Claude Code or Antigravity CLI
+(`agy`) without editing configuration files yourself. It asks which client and
+server to use, runs Portway's setup command, and checks the connection. Your
+existing login and model preferences are kept.
 
 ## Install Portway and the plugin
 
@@ -84,17 +84,19 @@ portway setup --client codex --url http://localhost:8787 --apply
 portway doctor --client codex --url http://localhost:8787
 ```
 
-Use `--client claude` or `--client both` instead when appropriate. The URL is
+Use `--client claude`, `--client agy`, `--client both` (Codex and Claude Code)
+or `--client all` (Codex, Claude Code and `agy`) when appropriate. The URL is
 the API listener's origin: `http://` or `https://`, a host, and an optional
-port. Paths (including `/codex`, `/anthropic`, `/v1`, and web-console prefixes),
-credentials, queries, and fragments are refused. Setup adds the mount names.
-Custom mount names or reverse-proxy API prefixes need [manual configuration](cli-setup.md).
+port. Paths (including `/codex`, `/anthropic`, `/agy`, `/v1`, and web-console
+prefixes), credentials, queries, and fragments are refused. Setup adds the
+mount names. Custom mount names or reverse-proxy API prefixes need
+[manual configuration](cli-setup.md).
 
-To prepare a new local forwarder for both clients:
+To prepare a new local forwarder for all three clients:
 
 ```sh
-portway setup --client both --local
-portway setup --client both --local --apply
+portway setup --client all --local
+portway setup --client all --local --apply
 ```
 
 This creates `portway.toml` in the normal Portway data directory and prints
@@ -104,9 +106,9 @@ Use `--port 8789 --data-dir /path/to/separate-directory` with `--local` if you
 need a separate instance. A different existing listener or upstream config is
 refused, rather than overwritten; use `--url` to connect to that instance.
 
-The generated local config points directly at Anthropic and the ChatGPT Codex
-backend. It records requests but does not provide delta compression. For
-compression, [add a receiver](cli-setup.md#across-the-network).
+The generated local config points directly at Anthropic, the ChatGPT Codex
+backend and Google Cloud Code (`agy`). It records requests but does not provide
+delta compression. For compression, [add a receiver](cli-setup.md#across-the-network).
 
 ## What changes
 
@@ -114,6 +116,7 @@ compression, [add a receiver](cli-setup.md#across-the-network).
 | --- | --- | --- |
 | Codex | `$CODEX_HOME/portway.config.toml`, normally `~/.codex/portway.config.toml` | Selects the `portway` provider and its `/codex` URL, existing ChatGPT authentication, Responses API, and HTTP streaming instead of WebSockets |
 | Claude Code | `$CLAUDE_CONFIG_DIR/settings.json`, normally `~/.claude/settings.json` | Sets only `env.ANTHROPIC_BASE_URL` to the `/anthropic` URL |
+| Antigravity CLI (`agy`) | None (prints shell instructions) | Uses `CLOUD_CODE_URL` set to the `/agy` URL; Portway does not edit shell startup files |
 
 Codex's base `config.toml` and login store are untouched. Existing profile
 preferences and other providers are retained, including TOML comments outside
@@ -153,6 +156,8 @@ Uninstalling the plugin removes the skills, **not the settings it created**:
 - Claude Code: remove only `env.ANTHROPIC_BASE_URL` if it still points at the
   Portway instance you are disconnecting, then start a new session. Check for
   shell or project settings of the same variable too.
+- Antigravity CLI (`agy`): remove `CLOUD_CODE_URL` from your shell startup file
+  and unset it in your current terminal.
 - Restore an adjacent backup only if doing so will not discard later changes.
   Stopping a locally running forwarder is a separate operation.
 

@@ -9,6 +9,9 @@ Prefer guided setup? The [Portway plugin](plugins.md) can create these client
 settings and diagnose the connection with Portway 0.2.5 or later, available
 through Homebrew and release downloads. The manual steps below are also available.
 
+For Google's `agy` client, including how to route quota checks and generation
+through the same receiver, see [Antigravity CLI](antigravity.md).
+
 ## Before you start
 
 Install the CLI you want to use and confirm it works directly with your

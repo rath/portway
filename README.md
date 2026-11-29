@@ -141,6 +141,7 @@ numbers stay flat.
 | You want to… | Read |
 | --- | --- |
 | Put Claude Code or Codex behind Portway | [Claude Code and Codex](docs/cli-setup.md) |
+| Connect agy and send its lookups and model traffic through one receiver | [Antigravity CLI](docs/antigravity.md) |
 | Install Portway, create a TOML file, and send a first request | [Getting started](docs/getting-started.md) |
 | Put a compression receiver in front of a service you run | [Receiver setup](docs/getting-started.md#add-a-compression-receiver) |
 | Know whether Portway fits your setup | [FAQ](docs/faq.md) |

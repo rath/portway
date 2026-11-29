@@ -10,12 +10,14 @@ port = 8787
 # request without one routes too, and a new model name needs no entry here.
 # Names are one path segment: letters, digits, '-', '.', '_' or '~'.
 [upstreams]
+agy = "https://cloudcode.example.com"
 anthropic = "https://api.example.com"
 codex = "https://chat.example.com/backend-api/codex"
 
 # Connect a client by its base URL alone, keeping its own key and model:
 #   ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic
 #   base_url = "http://127.0.0.1:8787/codex"   (Codex model_providers entry)
+#   CLOUD_CODE_URL=http://127.0.0.1:8787/agy   (Antigravity CLI; docs/antigravity.md)
 # For Codex, save the complete provider profile from docs/cli-setup.md as
 # ~/.codex/portway.config.toml and run: codex -p portway
 # No Portway API key or vendor model registration is needed.

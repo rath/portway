@@ -10,8 +10,9 @@
 //   route:chat     method + path (substring)
 //   level:warning  log level, WARNING and up with level:>=warning
 //   is:cut is:trouble is:log is:request is:fresh is:reused is:coded
-//   is:catalog     model catalog fetches (GET …/models), which are otherwise
-//                  left out unless they failed (board::catalog)
+//   is:catalog     model catalog and client startup lookups (GET …/models and
+//                  Antigravity checks), which are otherwise left out unless
+//                  they failed (board::background_lookup)
 //   ttfb:>2s  gap:>20s  size:>1MB  down:>10KB  tok:>50K   compare a number
 
 import { displayModel, aliasRevision } from "./modelnames.js";
@@ -182,7 +183,7 @@ export function searchText(event) {
   return text;
 }
 
-/** A model catalog fetch answered with a 2xx in full: counted, but not a line. */
+/** A catalog or client startup lookup answered with a 2xx in full: counted, but not a line. */
 const quiet = (event) => event.catalog === true && event.status >= 200 && event.status < 300 && event.complete;
 
 /**

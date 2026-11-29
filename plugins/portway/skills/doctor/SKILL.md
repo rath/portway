@@ -1,6 +1,6 @@
 ---
 name: doctor
-description: Diagnose a Codex or Claude Code connection through Portway when requests fail, bypass the proxy, or show no compression savings.
+description: Diagnose a Codex, Claude Code, or Antigravity CLI (agy) connection through Portway when requests fail, bypass the proxy, or show no compression savings.
 ---
 
 Find the client and intended Portway API listener from the conversation or its
@@ -9,11 +9,12 @@ stores or entire settings files containing secrets. If the address is unknown,
 ask for it. The web console address is a different listener.
 
 Run `portway --version`, then
-`portway doctor --client <codex|claude|both> --url <listener-url>`.
-This checks user-level client configuration and Portway's health/stats with
-bounded requests and no credentials. It does not modify settings or send a
-model request. If the binary lacks `doctor`, explain that a build with this
-feature is needed; do not turn diagnosis into an upgrade without authorization.
+`portway doctor --client <codex|claude|agy|both|all> --url <listener-url>`.
+This checks user-level client configuration (and `CLOUD_CODE_URL` for `agy`)
+and Portway's health/stats with bounded requests and no credentials. It does
+not modify settings or send a model request. If the binary lacks `doctor` (or
+`--client agy`), explain that a newer build is needed; do not turn diagnosis
+into an upgrade without authorization.
 
 Interpret the result within its limits:
 - Missing or mismatched client configuration: offer the plugin's setup skill.

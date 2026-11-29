@@ -83,6 +83,9 @@ pub enum Reply {
     /// Kimi's Chat Completions shape: the write total in the body's last
     /// chunk, its lifetime split in the response headers.
     KimiCacheWriteStream,
+    /// Google Cloud Code (`agy`) `v1internal:streamGenerateContent?alt=sse`
+    /// response wrapped in `{"response": {..., "usageMetadata": ...}}`, gzipped.
+    AntigravityStream,
     /// An SSE answer that ends with the no-choices chunk that carries it, the
     /// way `stream_options.include_usage` is answered.
     UsageStream,
@@ -479,6 +482,18 @@ async fn respond(
                 "data: {KIMI_CACHE_WRITE_CHUNK}\n\ndata: [DONE]\n\n"
             )))
             .unwrap(),
+        Reply::AntigravityStream => {
+            let sse = concat!(
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking\",\"thought\":true}],\"role\":\"model\"}}],\"usageMetadata\":{\"promptTokenCount\":18234,\"totalTokenCount\":18234}}}\n\n",
+                "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":18234,\"cachedContentTokenCount\":18200,\"candidatesTokenCount\":149,\"thoughtsTokenCount\":742,\"totalTokenCount\":19125}}}\n\n",
+            );
+            Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .header("content-encoding", "gzip")
+                .body(boxed(gzip(sse.as_bytes())))
+                .unwrap()
+        }
         Reply::UsageJson => Response::builder()
             .status(200)
             .header("content-type", "application/json")

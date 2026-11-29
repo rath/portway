@@ -23,14 +23,181 @@ pub enum Command {
 pub enum Client {
     Codex,
     Claude,
+    Agy,
+    /// Codex and Claude Code.
     Both,
+    /// Codex, Claude Code and Antigravity CLI (agy).
+    All,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Codex,
+    Claude,
+    Agy,
+}
+
 impl Client {
-    fn codex(self) -> bool {
-        self != Self::Claude
+    fn targets(self) -> &'static [Target] {
+        match self {
+            Self::Codex => &[Target::Codex],
+            Self::Claude => &[Target::Claude],
+            Self::Agy => &[Target::Agy],
+            Self::Both => &[Target::Codex, Target::Claude],
+            Self::All => &[Target::Codex, Target::Claude, Target::Agy],
+        }
     }
-    fn claude(self) -> bool {
-        self != Self::Codex
+
+    fn cli_name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+            Self::Both => "both",
+            Self::All => "all",
+        }
+    }
+}
+
+impl Target {
+    const ALL: [Self; 3] = [Self::Agy, Self::Claude, Self::Codex];
+
+    fn mount(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "anthropic",
+            Self::Agy => "agy",
+        }
+    }
+
+    fn default_upstream(self) -> &'static str {
+        match self {
+            Self::Codex => "https://chatgpt.com/backend-api/codex",
+            Self::Claude => "https://api.anthropic.com",
+            Self::Agy => "https://daily-cloudcode-pa.googleapis.com",
+        }
+    }
+
+    fn plan_edit(self, url: &str) -> Result<Option<Edit>, String> {
+        match self {
+            Self::Codex => {
+                let path = codex_path()?;
+                let old = read(&path)?;
+                let new = codex_settings(old.as_deref(), &path, url)?;
+                Ok(Some(Edit {
+                    path,
+                    old,
+                    new,
+                    description: format!(
+                        "Codex profile: {url}/codex, existing ChatGPT login, HTTP Responses"
+                    ),
+                }))
+            }
+            Self::Claude => {
+                let path = claude_path()?;
+                let old = read(&path)?;
+                let new = claude_settings(old.as_deref(), &path, url)?;
+                Ok(Some(Edit {
+                    path,
+                    old,
+                    new,
+                    description: format!(
+                        "Claude env.ANTHROPIC_BASE_URL: {url}/anthropic (existing login/key kept)"
+                    ),
+                }))
+            }
+            // Antigravity CLI reads CLOUD_CODE_URL from the shell environment rather
+            // than a client-owned settings file; Portway does not edit shell rc files.
+            Self::Agy => Ok(None),
+        }
+    }
+
+    fn print_next_steps(self, url: &str) {
+        match self {
+            Self::Codex => {
+                println!(
+                    "\nCodex: from your project directory, run codex -p portway. Keep your existing ChatGPT login; use codex login if you have not signed in."
+                );
+            }
+            Self::Claude => {
+                println!(
+                    "\nClaude Code: start a new claude session. User settings.env applies to every project; project or managed settings may override it."
+                );
+            }
+            Self::Agy => {
+                let mount = format!("{url}/agy");
+                let quoted = shell_quote(&mount);
+                println!(
+                    "\nAntigravity CLI (agy): keep your existing Google login and run:\n  env CLOUD_CODE_URL={quoted} agy models\n  env CLOUD_CODE_URL={quoted} agy"
+                );
+                println!(
+                    "For subsequent sessions, add to your shell startup file:\n  export CLOUD_CODE_URL={quoted}  # bash / zsh\n  set -gx CLOUD_CODE_URL {quoted}  # fish"
+                );
+            }
+        }
+    }
+
+    fn check_client(self, url: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::Codex => {
+                let path = codex_path()?;
+                let doc = document(read(&path)?.as_deref(), &path)?;
+                let p = doc.get("model_providers").and_then(|p| p.get("portway"));
+                let valid = doc.get("model_provider").and_then(Item::as_str) == Some("portway")
+                    && p.and_then(|p| p.get("base_url")).and_then(Item::as_str)
+                        == Some(format!("{url}/codex").as_str())
+                    && p.and_then(|p| p.get("requires_openai_auth"))
+                        .and_then(Item::as_bool)
+                        == Some(true)
+                    && p.and_then(|p| p.get("wire_api"))
+                        .is_none_or(|v| v.as_str() == Some("responses"))
+                    && p.and_then(|p| p.get("supports_websockets"))
+                        .is_none_or(|v| v.as_bool() == Some(false))
+                    && ["env_key", "experimental_bearer_token", "auth"]
+                        .iter()
+                        .all(|key| p.and_then(|p| p.get(key)).is_none());
+                println!(
+                    "{} Codex profile: {}",
+                    if valid { "OK" } else { "FAIL" },
+                    path.display()
+                );
+                Ok((!valid).then(|| {
+                    "Codex profile is missing or differs from the requested ChatGPT connection"
+                        .into()
+                }))
+            }
+            Self::Claude => {
+                let path = claude_path()?;
+                let doc: Value = serde_json::from_str(read(&path)?.as_deref().unwrap_or("{}"))
+                    .map_err(|_| format!("{}: invalid JSON", path.display()))?;
+                let valid = doc
+                    .pointer("/env/ANTHROPIC_BASE_URL")
+                    .and_then(Value::as_str)
+                    == Some(format!("{url}/anthropic").as_str());
+                println!(
+                    "{} Claude user settings: {}",
+                    if valid { "OK" } else { "FAIL" },
+                    path.display()
+                );
+                Ok((!valid).then(|| {
+                    "Claude user settings are missing or point at a different listener".into()
+                }))
+            }
+            Self::Agy => {
+                let expected = format!("{url}/agy");
+                let actual = std::env::var("CLOUD_CODE_URL").ok();
+                let valid = actual.as_deref() == Some(expected.as_str());
+                if valid {
+                    println!("OK Antigravity env: CLOUD_CODE_URL={expected}");
+                } else if actual.as_deref().is_none_or(str::is_empty) {
+                    println!("FAIL Antigravity env: CLOUD_CODE_URL is not set");
+                } else {
+                    println!("FAIL Antigravity env: CLOUD_CODE_URL points elsewhere");
+                }
+                Ok((!valid)
+                    .then(|| format!("CLOUD_CODE_URL is unset or does not match {expected}")))
+            }
+        }
     }
 }
 
@@ -42,7 +209,7 @@ pub struct SetupArgs {
     /// Existing Portway API listener, e.g. http://localhost:8787 (no mount path).
     #[arg(long, required_unless_present = "local", conflicts_with = "local")]
     pub url: Option<String>,
-    /// Prepare a local forwarder with direct Anthropic and ChatGPT upstreams.
+    /// Prepare a local forwarder with direct Anthropic, ChatGPT and Google Cloud Code upstreams.
     #[arg(long)]
     pub local: bool,
     /// Local listener port (default: 8787).
@@ -60,7 +227,7 @@ pub struct SetupArgs {
 pub struct DoctorArgs {
     #[arg(long, value_enum)]
     pub client: Client,
-    /// Expected Portway API listener, without /codex or /anthropic.
+    /// Expected Portway API listener, without /codex, /anthropic or /agy.
     #[arg(long)]
     pub url: String,
 }
@@ -76,7 +243,7 @@ fn endpoint(raw: &str) -> Result<String, String> {
     let uri: http::Uri = raw.parse().map_err(|_| "invalid Portway URL")?;
     let upstream = crate::pool::Upstream::new(raw, None)?;
     if uri.path() != "/" && !uri.path().is_empty() {
-        return Err("use the Portway API listener URL without a path (not /codex, /anthropic, /v1, or the web console)".into());
+        return Err("use the Portway API listener URL without a path (not /codex, /anthropic, /agy, /v1, or the web console)".into());
     }
     let authority = uri.authority().ok_or("Portway URL needs a host")?.as_str();
     let suffix = authority
@@ -212,24 +379,6 @@ struct Edit {
     description: String,
 }
 impl Edit {
-    fn client(path: PathBuf, url: &str, codex: bool) -> Result<Self, String> {
-        let old = read(&path)?;
-        let new = if codex {
-            codex_settings(old.as_deref(), &path, url)?
-        } else {
-            claude_settings(old.as_deref(), &path, url)?
-        };
-        Ok(Self {
-            path,
-            old,
-            new,
-            description: if codex {
-                format!("Codex profile: {url}/codex, existing ChatGPT login, HTTP Responses")
-            } else {
-                format!("Claude env.ANTHROPIC_BASE_URL: {url}/anthropic (existing login/key kept)")
-            },
-        })
-    }
     fn changed(&self) -> bool {
         self.old.as_deref() != Some(self.new.as_str())
     }
@@ -239,21 +388,29 @@ fn local_config(args: &SetupArgs) -> Result<Edit, String> {
     let dir = crate::store::data_dir(args.data_dir.as_deref())?;
     let path = std::path::absolute(dir.join("portway.toml")).map_err(|e| e.to_string())?;
     let old = read(&path)?;
-    let new = format!(
-        "host = \"127.0.0.1\"\nport = {}\n\n[upstreams]\nanthropic = \"https://api.anthropic.com\"\ncodex = \"https://chatgpt.com/backend-api/codex\"\n",
+    let mut new = format!(
+        "host = \"127.0.0.1\"\nport = {}\n\n[upstreams]\n",
         args.port.unwrap_or(8787)
     );
+    for target in Target::ALL {
+        new.push_str(&format!(
+            "{} = {:?}\n",
+            target.mount(),
+            target.default_upstream()
+        ));
+    }
     if let Some(text) = &old {
         let config: crate::config::Config = toml::from_str(text)
             .map_err(|_| format!("{}: invalid Portway configuration", path.display()))?;
         config.validate(crate::cli::Mode::Forward)?;
+        let required_ok = args.client.targets().iter().all(|target| {
+            config.upstreams.get(target.mount()).map(String::as_str)
+                == Some(target.default_upstream())
+        });
         if config.host != "127.0.0.1"
             || config.port != args.port.unwrap_or(8787)
             || config.upstream.is_some()
-            || config.upstreams.get("anthropic").map(String::as_str)
-                != Some("https://api.anthropic.com")
-            || config.upstreams.get("codex").map(String::as_str)
-                != Some("https://chatgpt.com/backend-api/codex")
+            || !required_ok
         {
             return Err(format!(
                 "{} already has a different listener or routes; use --url to connect to that instance, or --local --data-dir with a separate directory",
@@ -284,39 +441,44 @@ fn setup(args: &SetupArgs) -> Result<(), String> {
             .clone()
             .unwrap_or_else(|| format!("http://127.0.0.1:{}", args.port.unwrap_or(8787))),
     )?;
-    // Plan every file before writing any of them. Malformed settings in either
+    // Plan every file before writing any of them. Malformed settings in any
     // client must not leave half of an otherwise predictable setup applied.
     let mut edits = Vec::new();
     if args.local {
         edits.push(local_config(args)?);
     }
-    if args.client.codex() {
-        edits.push(Edit::client(codex_path()?, &url, true)?);
-    }
-    if args.client.claude() {
-        edits.push(Edit::client(claude_path()?, &url, false)?);
-    }
-    println!(
-        "{}",
-        if args.apply {
-            "Applying Portway setup"
-        } else {
-            "Preview only; add --apply to write these changes"
+    for target in args.client.targets() {
+        if let Some(edit) = target.plan_edit(&url)? {
+            edits.push(edit);
         }
-    );
-    for edit in &edits {
+    }
+    if edits.is_empty() {
         println!(
-            "{} {}\n  {}",
-            if !edit.changed() {
-                "Keep"
-            } else if edit.old.is_some() {
-                "Update"
-            } else {
-                "Create"
-            },
-            edit.path.display(),
-            edit.description
+            "No client files to edit; Antigravity CLI (agy) uses the CLOUD_CODE_URL environment variable."
         );
+    } else {
+        println!(
+            "{}",
+            if args.apply {
+                "Applying Portway setup"
+            } else {
+                "Preview only; add --apply to write these changes"
+            }
+        );
+        for edit in &edits {
+            println!(
+                "{} {}\n  {}",
+                if !edit.changed() {
+                    "Keep"
+                } else if edit.old.is_some() {
+                    "Update"
+                } else {
+                    "Create"
+                },
+                edit.path.display(),
+                edit.description
+            );
+        }
     }
     if args.apply {
         // Refuse an intervening edit rather than overwriting it.
@@ -344,23 +506,12 @@ fn setup(args: &SetupArgs) -> Result<(), String> {
             "Add --daemon to keep it running. This command does not start or restart a process."
         );
     }
-    if args.client.codex() {
-        println!(
-            "\nCodex: from your project directory, run codex -p portway. Keep your existing ChatGPT login; use codex login if you have not signed in."
-        );
-    }
-    if args.client.claude() {
-        println!(
-            "\nClaude Code: start a new claude session. User settings.env applies to every project; project or managed settings may override it."
-        );
+    for target in args.client.targets() {
+        target.print_next_steps(&url);
     }
     println!(
         "\nCheck the listener and client settings:\n  portway doctor --client {} --url {}",
-        match args.client {
-            Client::Codex => "codex",
-            Client::Claude => "claude",
-            Client::Both => "both",
-        },
+        args.client.cli_name(),
         shell_quote(&url)
     );
     println!(
@@ -430,50 +581,9 @@ fn apply(edit: &Edit) -> Result<(), String> {
 
 fn configured(client: Client, url: &str) -> Result<Vec<String>, String> {
     let mut failures = Vec::new();
-    if client.codex() {
-        let path = codex_path()?;
-        let doc = document(read(&path)?.as_deref(), &path)?;
-        let p = doc.get("model_providers").and_then(|p| p.get("portway"));
-        let valid = doc.get("model_provider").and_then(Item::as_str) == Some("portway")
-            && p.and_then(|p| p.get("base_url")).and_then(Item::as_str)
-                == Some(format!("{url}/codex").as_str())
-            && p.and_then(|p| p.get("requires_openai_auth"))
-                .and_then(Item::as_bool)
-                == Some(true)
-            && p.and_then(|p| p.get("wire_api"))
-                .is_none_or(|v| v.as_str() == Some("responses"))
-            && p.and_then(|p| p.get("supports_websockets"))
-                .is_none_or(|v| v.as_bool() == Some(false))
-            && ["env_key", "experimental_bearer_token", "auth"]
-                .iter()
-                .all(|key| p.and_then(|p| p.get(key)).is_none());
-        println!(
-            "{} Codex profile: {}",
-            if valid { "OK" } else { "FAIL" },
-            path.display()
-        );
-        if !valid {
-            failures.push(
-                "Codex profile is missing or differs from the requested ChatGPT connection".into(),
-            );
-        }
-    }
-    if client.claude() {
-        let path = claude_path()?;
-        let doc: Value = serde_json::from_str(read(&path)?.as_deref().unwrap_or("{}"))
-            .map_err(|_| format!("{}: invalid JSON", path.display()))?;
-        let valid = doc
-            .pointer("/env/ANTHROPIC_BASE_URL")
-            .and_then(Value::as_str)
-            == Some(format!("{url}/anthropic").as_str());
-        println!(
-            "{} Claude user settings: {}",
-            if valid { "OK" } else { "FAIL" },
-            path.display()
-        );
-        if !valid {
-            failures
-                .push("Claude user settings are missing or point at a different listener".into());
+    for target in client.targets() {
+        if let Some(failure) = target.check_client(url)? {
+            failures.push(failure);
         }
     }
     Ok(failures)
@@ -501,12 +611,8 @@ fn doctor(args: &DoctorArgs) -> Result<(), String> {
                 failures.push("stats response is from a Portway receiver, not a forwarder".into());
             }
             Ok(v) => {
-                for name in ["anthropic", "codex"] {
-                    if (name == "codex" && !args.client.codex())
-                        || (name == "anthropic" && !args.client.claude())
-                    {
-                        continue;
-                    }
+                for target in args.client.targets() {
+                    let name = target.mount();
                     if v["upstreams"].get(name).is_some() {
                         println!("OK upstream listed: {name}");
                     } else {

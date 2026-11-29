@@ -460,20 +460,78 @@ pub fn catalog(method: &Method, path: &str) -> bool {
     method == Method::GET && path.ends_with("/models")
 }
 
-/// How a route is shown: one an agent's turns take as `POST ../messages`,
-/// marked known so it can be drawn quietly, and anything else whole, which is
-/// worth a second look. The query never shows.
+/// Administrative startup checks sent by the Antigravity CLI (`agy`) when they
+/// carry neither a model nor reported token usage.
+fn antigravity_startup(record: &RequestRecord) -> bool {
+    if !record.model.is_empty() || record.usage.is_some() {
+        return false;
+    }
+    let path = record.path.split('?').next().unwrap_or(&record.path);
+    match record.method {
+        Method::GET => path.ends_with("/v1internal/cascadeNuxes"),
+        Method::POST => matches!(
+            path.rsplit('/').next(),
+            Some(
+                "v1internal:loadCodeAssist"
+                    | "v1internal:fetchUserInfo"
+                    | "v1internal:fetchAdminControls"
+                    | "v1internal:retrieveUserQuotaSummary"
+                    | "v1internal:fetchAvailableModels"
+                    | "v1internal:listExperiments"
+            )
+        ),
+        _ => false,
+    }
+}
+
+/// Background catalog and client startup lookups shared by both dashboards.
+/// Both count them in every total, hide 2xx completions from the default event
+/// list, and keep failures, redirects and cut responses visible.
+pub fn background_lookup(record: &RequestRecord) -> bool {
+    catalog(&record.method, &record.path) || antigravity_startup(record)
+}
+
+/// Whether a completed request should stay hidden from default event lists.
+pub fn is_quiet(record: &RequestRecord) -> bool {
+    record.complete && (200..300).contains(&record.status) && background_lookup(record)
+}
+
+/// Google Cloud Code (`agy`) and Gemini/Vertex generation custom methods:
+/// `/v1internal:streamGenerateContent`, `/v1internal:generateContent`, or
+/// `.../models/<model>:streamGenerateContent` / `:generateContent`.
+fn generate_action<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
+    if *method != Method::POST {
+        return None;
+    }
+    let (target, action) = path.rsplit('/').next()?.rsplit_once(':')?;
+    if !matches!(action, "generateContent" | "streamGenerateContent") {
+        return None;
+    }
+    if target == "v1internal" || portway_core::router::path_model(path).is_some() {
+        Some(action)
+    } else {
+        None
+    }
+}
+
+/// How a route is shown: one an agent's turns take as `POST ../messages` or
+/// `POST ..:streamGenerateContent`, marked known so it can be drawn quietly,
+/// and anything else whole, which is worth a second look. The query never shows.
 pub fn route(method: &Method, path: &str) -> (String, bool) {
     let path = path.split('?').next().unwrap_or(path);
-    let known = KNOWN
+    if KNOWN
         .iter()
-        .any(|(known, tail)| known == method && path.ends_with(tail));
-    let shown = if known {
-        format!("{method} ../{}", path.rsplit('/').next().unwrap_or(path))
-    } else {
-        format!("{method} {path}")
-    };
-    (shown, known)
+        .any(|(known, tail)| known == method && path.ends_with(tail))
+    {
+        return (
+            format!("{method} ../{}", path.rsplit('/').next().unwrap_or(path)),
+            true,
+        );
+    }
+    if let Some(action) = generate_action(method, path) {
+        return (format!("{method} ..:{action}"), true);
+    }
+    (format!("{method} {path}"), false)
 }
 
 pub fn compression_status(view: &StatsView) -> String {
@@ -631,6 +689,29 @@ mod tests {
             route(&Method::POST, "/codex/responses"),
             ("POST ../responses".to_string(), true)
         );
+        // Antigravity (`agy`) Cloud Code and Gemini/Vertex generation turns.
+        assert_eq!(
+            route(&Method::POST, "/v1internal:streamGenerateContent?alt=sse"),
+            ("POST ..:streamGenerateContent".to_string(), true)
+        );
+        assert_eq!(
+            route(&Method::POST, "/agy/v1internal:generateContent"),
+            ("POST ..:generateContent".to_string(), true)
+        );
+        assert_eq!(
+            route(
+                &Method::POST,
+                "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+            ),
+            ("POST ..:streamGenerateContent".to_string(), true)
+        );
+        assert_eq!(
+            route(
+                &Method::POST,
+                "/v1/projects/p/locations/l/publishers/google/models/gemini-2.5-pro:generateContent"
+            ),
+            ("POST ..:generateContent".to_string(), true)
+        );
         // A path that only starts like one, or the right path under the wrong
         // method, is spelled out.
         assert_eq!(
@@ -644,8 +725,77 @@ mod tests {
             route(&Method::GET, "/codex/responses"),
             ("GET /codex/responses".to_string(), false)
         );
+        assert_eq!(
+            route(&Method::GET, "/v1internal:streamGenerateContent"),
+            ("GET /v1internal:streamGenerateContent".to_string(), false)
+        );
+        assert_eq!(
+            route(&Method::POST, "/v1internal:writeTrajectoryAcls"),
+            ("POST /v1internal:writeTrajectoryAcls".to_string(), false)
+        );
+        assert_eq!(
+            route(&Method::POST, "/v1internal:fetchAvailableModels"),
+            ("POST /v1internal:fetchAvailableModels".to_string(), false)
+        );
+        assert_eq!(
+            route(&Method::POST, "/other/not-models:generateContent"),
+            ("POST /other/not-models:generateContent".to_string(), false)
+        );
         assert_eq!(coding_label(Coding::Zstd, true), "zstd+dcz");
         assert_eq!(coding_label(Coding::None, true), "identity");
+    }
+
+    #[test]
+    fn background_lookups_cover_catalogs_and_antigravity_startup_checks() {
+        let mut record = RequestRecord {
+            stamp: "12:00:00".to_string(),
+            upstream: "agy".to_string(),
+            model: String::new(),
+            tier: None,
+            method: Method::POST,
+            path: "/v1internal:fetchAvailableModels?alt=json".to_string(),
+            status: 200,
+            dns: None,
+            tcp: None,
+            tls: None,
+            body_len: 0,
+            wire_len: 0,
+            coding: Coding::None,
+            upload: None,
+            ttfb: 0.1,
+            received: 0,
+            received_wire: 0,
+            received_agent: 0,
+            upstream_encoding: "identity".to_string(),
+            agent_encoding: None,
+            download: None,
+            max_gap: None,
+            complete: true,
+            usage: None,
+            flight: None,
+        };
+        assert!(background_lookup(&record));
+        assert!(is_quiet(&record));
+
+        record.status = 502;
+        assert!(background_lookup(&record));
+        assert!(!is_quiet(&record));
+
+        record.status = 200;
+        record.model = "gemini-4-neon-high".into();
+        assert!(!background_lookup(&record));
+        assert!(!is_quiet(&record));
+
+        record.model.clear();
+        record.method = Method::GET;
+        record.path = "/agy/v1internal/cascadeNuxes?alt=json".into();
+        assert!(background_lookup(&record));
+        assert!(is_quiet(&record));
+
+        record.method = Method::POST;
+        record.path = "/v1internal:writeTrajectoryAcls".into();
+        assert!(!background_lookup(&record));
+        assert!(!is_quiet(&record));
     }
 
     #[test]

@@ -7,6 +7,21 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Support Antigravity CLI (`agy`) in `portway setup` and `portway doctor`
+  (`--client agy` and `--client all`), including the `agy` mount in generated
+  local configs and `CLOUD_CODE_URL` environment verification.
+- Document Antigravity CLI (`agy`) single-hop and receiver setups in the
+  [agy setup guide](docs/antigravity.md).
+
+### Changed
+
+- Hide successful Antigravity CLI (`agy`) startup checks from the web console's
+  default event list to match the TUI (`is:catalog` reveals them), and treat
+  `v1internal` and Gemini generation paths as known turn routes in both
+  dashboards.
+
 ## [0.4.3] - 2026-11-24
 
 ### Added

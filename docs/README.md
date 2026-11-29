@@ -14,6 +14,8 @@ shows measured savings; the pages below cover setting it up and running it.
   connect Claude Code with an environment variable or Codex with a separate
   profile file, keep your login, and verify the first request; persistent
   settings, troubleshooting, the two-hop layout, and prices.
+- Connect `agy` with its Google login and send lookups and generation through
+  the same receiver. [Antigravity CLI](antigravity.md)
 - [Getting started](getting-started.md): install Portway, write a first TOML
   file, send a request, route several models, and
   [add a compression receiver](getting-started.md#add-a-compression-receiver).

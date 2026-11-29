@@ -262,6 +262,87 @@ async fn a_record_names_its_route_and_the_model_the_body_asked_for() {
     );
 }
 
+#[tokio::test]
+async fn antigravity_mount_records_model_wrapped_usage_and_quiet_startup_checks() {
+    let _serial = sink().await;
+    let origin = upstream(Health::JsonBare, Reply::AntigravityStream).await;
+    let fwd = common::router(&[("agy", &origin.base)], &[], &[]).await;
+
+    let body = Bytes::from(
+        serde_json::to_vec(&serde_json::json!({
+            "project": "demo-project",
+            "model": "gemini-4-neon-high",
+            "request": {
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}]
+            }
+        }))
+        .unwrap(),
+    );
+    let answer = fwd
+        .send(
+            "POST",
+            "/agy/v1internal:streamGenerateContent?alt=sse",
+            &[("authorization", "Bearer google-oauth-token")],
+            body,
+        )
+        .await;
+    assert_eq!(answer.status, 200);
+    let sent = origin.last();
+    assert_eq!(sent.path, "/v1internal:streamGenerateContent");
+    assert_eq!(sent.query, "alt=sse");
+    assert_eq!(
+        sent.header("authorization"),
+        Some("Bearer google-oauth-token")
+    );
+
+    let turn = next_request().await;
+    assert_eq!(turn.upstream, "agy");
+    assert_eq!(turn.model, "gemini-4-neon-high");
+    assert_eq!(turn.path, "/v1internal:streamGenerateContent");
+    assert_eq!(
+        turn.usage,
+        Some(Usage {
+            prompt: USAGE_PROMPT,
+            cached: Some(USAGE_CACHED),
+            completion: USAGE_COMPLETION,
+            reasoning: Some(USAGE_REASONING),
+            ..Usage::default()
+        })
+    );
+    #[cfg(any(feature = "tui", feature = "web"))]
+    {
+        assert_eq!(
+            portway::board::route(&turn.method, &turn.path),
+            ("POST ..:streamGenerateContent".to_string(), true)
+        );
+        assert!(!portway::board::background_lookup(&turn));
+    }
+
+    let lookup_origin = upstream(Health::JsonBare, Reply::Ok).await;
+    let lookup_fwd = common::router(&[("agy", &lookup_origin.base)], &[], &[]).await;
+    for (method, path) in [
+        ("POST", "/agy/v1internal:fetchAvailableModels?alt=json"),
+        ("POST", "/agy/v1internal:retrieveUserQuotaSummary"),
+        ("GET", "/agy/v1internal/cascadeNuxes?alt=json"),
+    ] {
+        assert_eq!(
+            lookup_fwd
+                .send(method, path, &[], Bytes::from_static(b"{}"))
+                .await
+                .status,
+            200
+        );
+        let record = next_request().await;
+        assert_eq!(record.upstream, "agy");
+        assert!(record.model.is_empty());
+        #[cfg(any(feature = "tui", feature = "web"))]
+        {
+            assert!(portway::board::background_lookup(&record));
+            assert!(portway::board::is_quiet(&record));
+        }
+    }
+}
+
 /// The tier a body names rides beside its model, through a mount and through
 /// a `[models]` route alike, read from `service_tier` or from a `speed` that
 /// outranks it; a body that names neither, as a vendor's standard class does,

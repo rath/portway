@@ -64,7 +64,7 @@ fn request(seq: u64, ts: f64, record: &RequestRecord) -> Value {
         "path": record.path.split('?').next().unwrap_or(&record.path),
         "route": route,
         "route_known": known,
-        "catalog": board::catalog(&record.method, &record.path),
+        "catalog": board::background_lookup(record),
         "status": record.status,
         "dns": record.dns,
         "tcp": record.tcp,
@@ -371,4 +371,71 @@ fn report_row(row: &report::Row) -> Value {
 
 pub fn error(message: &str) -> Value {
     json!({ "error": message })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forwarder::Coding;
+    use http::Method;
+    use std::sync::Arc;
+
+    fn sample(method: Method, path: &str, model: &str) -> Event {
+        Event::Request(Arc::new(RequestRecord {
+            stamp: "12:00:00".into(),
+            upstream: "agy".into(),
+            model: model.into(),
+            tier: None,
+            method,
+            path: path.into(),
+            status: 200,
+            dns: None,
+            tcp: None,
+            tls: None,
+            body_len: 0,
+            wire_len: 0,
+            coding: Coding::None,
+            upload: None,
+            ttfb: 0.1,
+            received: 0,
+            received_wire: 0,
+            received_agent: 0,
+            upstream_encoding: "identity".into(),
+            agent_encoding: None,
+            download: None,
+            max_gap: None,
+            complete: true,
+            usage: None,
+            flight: None,
+        }))
+    }
+
+    #[test]
+    fn antigravity_events_share_tui_quiet_and_known_route_rules() {
+        let startup = event(
+            1,
+            1.0,
+            &sample(
+                Method::POST,
+                "/v1internal:fetchAvailableModels?alt=json",
+                "",
+            ),
+        );
+        assert_eq!(startup["catalog"], true);
+        assert_eq!(startup["route_known"], false);
+
+        let turn = event(
+            2,
+            2.0,
+            &sample(
+                Method::POST,
+                "/v1internal:streamGenerateContent?alt=sse",
+                "gemini-4-neon-high",
+            ),
+        );
+        assert_eq!(turn["catalog"], false);
+        assert_eq!(turn["route_known"], true);
+        assert_eq!(turn["route"], "POST ..:streamGenerateContent");
+        assert_eq!(turn["path"], "/v1internal:streamGenerateContent");
+    }
 }

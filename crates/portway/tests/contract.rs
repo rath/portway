@@ -913,6 +913,72 @@ async fn a_mount_routes_by_its_path_segment_without_reading_the_body() {
     assert_eq!(stats["upstreams"]["anthropic"]["requests"], 1);
 }
 
+#[tokio::test]
+async fn antigravity_mount_routes_lookups_and_compressed_generation_through_one_receiver() {
+    let receiver = upstream(Health::Portway(vec!["zstd"]), Reply::Dict).await;
+    let fwd = common::router(&[("agy", &format!("{}/agy", receiver.base))], &[], &[]).await;
+
+    for (method, path, query) in [
+        (
+            "POST",
+            "/agy/v1internal:fetchAvailableModels?alt=json",
+            "alt=json",
+        ),
+        ("POST", "/agy/v1internal:retrieveUserQuotaSummary", ""),
+        ("GET", "/agy/v1internal/cascadeNuxes?alt=json", "alt=json"),
+    ] {
+        let answer = fwd
+            .send(
+                method,
+                path,
+                &[("authorization", "Bearer google-token")],
+                Bytes::new(),
+            )
+            .await;
+        assert_eq!(answer.status, 200, "{path}");
+        let sent = receiver.last();
+        assert_eq!(sent.path, path.split('?').next().unwrap());
+        assert_eq!(sent.query, query);
+        assert_eq!(sent.header("authorization"), Some("Bearer google-token"));
+    }
+
+    let first_turn = Bytes::from(
+        serde_json::to_vec(&serde_json::json!({
+            "project": "demo",
+            "model": "gemini-4-neon-high",
+            "request": {"contents": [{"role": "user", "parts": [{"text": "turn context ".repeat(4000)}]}]}
+        }))
+        .unwrap(),
+    );
+    let mut second_turn = serde_json::from_slice::<serde_json::Value>(&first_turn).unwrap();
+    second_turn["request"]["contents"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"role": "user", "parts": [{"text": "follow-up"}]}));
+    let second_turn = Bytes::from(serde_json::to_vec(&second_turn).unwrap());
+
+    for (body, expected_coding) in [(&first_turn, "zstd"), (&second_turn, "dcz")] {
+        let answer = fwd
+            .send(
+                "POST",
+                "/agy/v1internal:streamGenerateContent?alt=sse",
+                &[("authorization", "Bearer google-token")],
+                body.clone(),
+            )
+            .await;
+        assert_eq!(answer.status, 200);
+        let sent = receiver.last();
+        assert_eq!(sent.path, "/agy/v1internal:streamGenerateContent");
+        assert_eq!(sent.query, "alt=sse");
+        assert_eq!(sent.header("content-encoding"), Some(expected_coding));
+        assert_eq!(&sent.inflated, body);
+    }
+
+    let stats = fwd.get("/__portway/stats").await.json();
+    assert_eq!(stats["upstreams"]["agy"]["requests"], 5);
+    assert_eq!(stats["upstreams"]["agy"]["dict_hits"], 1);
+}
+
 /// Mounts and `[models]` share one listener: the segment decides first, and
 /// what is left at the root is routed by the JSON model as before.
 #[tokio::test]

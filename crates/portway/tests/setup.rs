@@ -26,6 +26,7 @@ impl Home {
             .env("HOME", &self.0)
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CLOUD_CODE_URL")
             .env_remove("XDG_CONFIG_HOME");
         c
     }
@@ -269,6 +270,7 @@ fn bad_endpoints_and_mixed_operations_are_rejected() {
         "ftp://localhost",
         "http://u:p@localhost",
         "http://localhost/codex",
+        "http://localhost/agy",
         "http://localhost/portway/",
         "http://localhost?key=x",
         "http://localhost/#token=x",
@@ -416,4 +418,125 @@ fn doctor_rejects_invalid_provider_field_types() {
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL Codex"));
     }
+}
+
+#[test]
+fn agy_setup_prepares_local_mount_and_prints_cloud_code_url_without_editing_shell_files() {
+    let h = Home::new();
+    let remote = ok(h.run(&["setup", "--client", "agy", "--url", "http://127.0.0.1:8787"]));
+    assert!(remote.contains("No client files to edit"));
+    assert!(remote.contains("CLOUD_CODE_URL='http://127.0.0.1:8787/agy'"));
+    assert!(remote.contains("portway doctor --client agy --url 'http://127.0.0.1:8787'"));
+    assert_eq!(fs::read_dir(&h.0).unwrap().count(), 0);
+
+    let local = ok(h.run(&[
+        "setup",
+        "--client",
+        "agy",
+        "--local",
+        "--data-dir",
+        "agy-data",
+        "--apply",
+    ]));
+    assert!(local.contains("portway --config '"));
+    let parsed: portway::config::Config = toml::from_str(&h.read("agy-data/portway.toml")).unwrap();
+    parsed.validate(portway::cli::Mode::Forward).unwrap();
+    assert_eq!(
+        parsed.upstreams.get("agy").map(String::as_str),
+        Some("https://daily-cloudcode-pa.googleapis.com")
+    );
+    assert!(!h.0.join(".codex").exists());
+    assert!(!h.0.join(".claude").exists());
+
+    // An older local config lacking `agy` is kept for `both` but rejected for `agy`.
+    h.write(
+        "legacy-data/portway.toml",
+        "host = \"127.0.0.1\"\nport = 8787\n\n[upstreams]\nanthropic = \"https://api.anthropic.com\"\ncodex = \"https://chatgpt.com/backend-api/codex\"\n",
+    );
+    ok(h.run(&[
+        "setup",
+        "--client",
+        "both",
+        "--local",
+        "--data-dir",
+        "legacy-data",
+    ]));
+    assert!(
+        !h.run(&[
+            "setup",
+            "--client",
+            "agy",
+            "--local",
+            "--data-dir",
+            "legacy-data",
+            "--apply",
+        ])
+        .status
+        .success()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_verifies_antigravity_env_and_all_clients_without_leaking_mismatched_values() {
+    let h = Home::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = portway::router::Router::build(
+        &portway_core::ForwarderConfig::default(),
+        &[
+            ("codex".into(), "http://127.0.0.1:1".into()),
+            ("anthropic".into(), "http://127.0.0.1:1".into()),
+            ("agy".into(), "http://127.0.0.1:1".into()),
+        ],
+        &[],
+        None,
+    )
+    .unwrap();
+    let task = tokio::spawn(portway::server::serve(listener, router));
+
+    // Unset CLOUD_CODE_URL fails cleanly.
+    let unset = h.run(&["doctor", "--client", "agy", "--url", &url]);
+    assert!(!unset.status.success());
+    assert!(String::from_utf8_lossy(&unset.stdout).contains("FAIL Antigravity env"));
+
+    // Mismatched CLOUD_CODE_URL fails without echoing its raw value.
+    let wrong = h
+        .command()
+        .env("CLOUD_CODE_URL", "https://user:secret-token@other.test/agy")
+        .args(["doctor", "--client", "agy", "--url", &url])
+        .output()
+        .unwrap();
+    assert!(!wrong.status.success());
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&wrong.stdout),
+        String::from_utf8_lossy(&wrong.stderr)
+    );
+    assert!(combined.contains("FAIL Antigravity env"));
+    assert!(!combined.contains("secret-token"));
+
+    // Matching CLOUD_CODE_URL passes both `agy` and `all` checks.
+    ok(h.run(&["setup", "--client", "all", "--url", &url, "--apply"]));
+    let agy_ok = ok(h
+        .command()
+        .env("CLOUD_CODE_URL", format!("{url}/agy"))
+        .args(["doctor", "--client", "agy", "--url", &url])
+        .output()
+        .unwrap());
+    assert!(agy_ok.contains("OK Antigravity env"));
+    assert!(agy_ok.contains("OK upstream listed: agy"));
+
+    let all_ok = ok(h
+        .command()
+        .env("CLOUD_CODE_URL", format!("{url}/agy"))
+        .args(["doctor", "--client", "all", "--url", &url])
+        .output()
+        .unwrap());
+    assert!(
+        all_ok.contains("OK Codex")
+            && all_ok.contains("OK Claude")
+            && all_ok.contains("OK Antigravity")
+    );
+    assert!(all_ok.contains("OK upstream listed: agy"));
+    task.abort();
 }
