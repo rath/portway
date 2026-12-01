@@ -296,6 +296,8 @@ impl Board {
             })
             .collect();
         self.totals = absorb(&self.models);
+        // Same-origin routes share one pool; count distinct idle sockets once.
+        self.totals.idle_conns = router.idle_conns();
         self.traffic.sample(
             self.started.elapsed().as_secs(),
             router.telemetry().socket_bytes(),
@@ -823,5 +825,58 @@ mod tests {
             percentile(&VecDeque::from([3.0, f64::NAN, 1.0, 2.0]), 0.5),
             Some(2.0)
         );
+    }
+
+    #[tokio::test]
+    async fn tick_deduplicates_idle_conns_across_same_origin_routes() {
+        use bytes::Bytes;
+        use http::{Request, Response, StatusCode};
+        use http_body_util::{BodyExt, Full};
+        use portway_core::{CodingPreference, ForwarderConfig, relay::OutBody, server};
+        use std::sync::Arc;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(server::serve_with(listener, Arc::default(), |_| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .body(OutBody::fixed(Bytes::from_static(b"ok")))
+                .unwrap()
+        }));
+
+        let config = ForwarderConfig {
+            coding: CodingPreference::Off,
+            ..ForwarderConfig::default()
+        };
+        let router = Router::build(
+            &config,
+            &[
+                ("anthropic".into(), format!("{base}/anthropic")),
+                ("codex".into(), format!("{base}/codex")),
+                ("chatgpt".into(), format!("{base}/chatgpt")),
+            ],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let response = Arc::clone(&router)
+            .handle(
+                Request::get("/anthropic/ping")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = response.into_body().collect().await.unwrap();
+
+        let mut board = Board::new();
+        board.tick(&router);
+        assert_eq!(board.models.len(), 3);
+        assert!(board.models.iter().all(|row| row.view.idle_conns == 1));
+        assert_eq!(board.totals.idle_conns, 1);
+
+        server.abort();
     }
 }

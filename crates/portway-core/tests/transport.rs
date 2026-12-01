@@ -943,3 +943,119 @@ async fn gemini_mount_records_model_from_path_but_leaves_catalog_empty() {
     assert_eq!(records[1].model, "");
     assert_eq!(records[1].usage, None);
 }
+
+async fn counting_origin() -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use std::convert::Infallible;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepts);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let service =
+                    hyper::service::service_fn(|req: Request<hyper::body::Incoming>| async move {
+                        let path = req.uri().path().to_owned();
+                        let _ = req.into_body().collect().await;
+                        Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(OutBody::fixed(Bytes::from(path)))
+                                .unwrap(),
+                        )
+                    });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    (url, accepts, task)
+}
+
+#[tokio::test]
+async fn same_origin_routes_share_one_pool_without_double_counting_idle_conns() {
+    use std::sync::atomic::Ordering;
+
+    let (origin_a, accepts_a, task_a) = counting_origin().await;
+    let (origin_b, accepts_b, task_b) = counting_origin().await;
+    let (telemetry, events) = Telemetry::channel(16);
+    let router = Router::build(
+        &ForwarderConfig {
+            telemetry,
+            ..config()
+        },
+        &[
+            ("anthropic".to_owned(), format!("{origin_a}/anthropic")),
+            ("codex".to_owned(), format!("{origin_a}/codex")),
+            ("other".to_owned(), format!("{origin_b}/other")),
+        ],
+        &[("model-a".to_owned(), format!("{origin_a}/model-a"))],
+        None,
+    )
+    .unwrap();
+
+    let (status, body) = send(&router, "GET", "/anthropic/v1/messages", &[], Bytes::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Bytes::from_static(b"/anthropic/v1/messages"));
+    assert_eq!(accepts_a.load(Ordering::Relaxed), 1);
+    assert_eq!(router.idle_conns(), 1);
+    for (name, fwd) in router.routes() {
+        let expected = if name == "other" { 0 } else { 1 };
+        assert_eq!(fwd.view().idle_conns, expected, "route {name}");
+    }
+
+    // A second mount on the same origin reuses the warm socket without dialing.
+    let (status, body) = send(&router, "GET", "/codex/models", &[], Bytes::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Bytes::from_static(b"/codex/models"));
+    assert_eq!(accepts_a.load(Ordering::Relaxed), 1);
+    assert_eq!(router.idle_conns(), 1);
+
+    // A model route targeting the same origin reuses the same pool too.
+    let (status, body) = send(
+        &router,
+        "POST",
+        "/v1/chat/completions",
+        &[],
+        Bytes::from_static(br#"{"model":"model-a"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Bytes::from_static(b"/model-a/v1/chat/completions"));
+    assert_eq!(accepts_a.load(Ordering::Relaxed), 1);
+    assert_eq!(router.idle_conns(), 1);
+
+    // A distinct origin uses its own pool.
+    let (status, body) = send(&router, "GET", "/other/ping", &[], Bytes::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Bytes::from_static(b"/other/ping"));
+    assert_eq!(accepts_b.load(Ordering::Relaxed), 1);
+    assert_eq!(router.idle_conns(), 2);
+
+    let records: Vec<_> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            Event::Request(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records.len(), 4);
+    assert!(!records[0].reused());
+    assert!(records[1].reused());
+    assert!(records[2].reused());
+    assert!(!records[3].reused());
+
+    task_a.abort();
+    task_b.abort();
+}

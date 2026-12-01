@@ -7,6 +7,14 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Share one idle HTTP/1.1 connection pool (and TLS client config) across routes
+  in a `Router` that target the same `(scheme, host, port)` origin, so mounts
+  and models pointing at the same receiver reuse warm connections instead of
+  dialling separately. Add `Router::idle_conns()` so dashboard totals count
+  distinct idle sockets once across shared pools.
+
 ## [0.4.4] - 2026-11-29
 
 ### Added

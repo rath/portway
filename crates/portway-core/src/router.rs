@@ -12,7 +12,12 @@
 //!   upstream registered under that name, for a client that treats the
 //!   listener as one provider serving many models.
 use crate::relay::{OutBody, json_response};
-use crate::{config::ForwarderConfig, forwarder::Forwarder, pool::Upstream, telemetry::Telemetry};
+use crate::{
+    config::ForwarderConfig,
+    forwarder::Forwarder,
+    pool::{IdlePool, OriginPools, Upstream},
+    telemetry::Telemetry,
+};
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body::Body;
@@ -38,6 +43,8 @@ pub struct Router {
     models: Vec<(String, Arc<Forwarder>)>,
     /// Single-upstream mode: the one place everything goes, path untouched.
     root: Option<Arc<Forwarder>>,
+    /// Distinct upstream pools, one per `(scheme, host, port)` origin.
+    pools: Vec<Arc<IdlePool>>,
     config: ForwarderConfig,
 }
 impl Router {
@@ -58,14 +65,17 @@ impl Router {
         }
         let mut routes: Vec<(String, Arc<Forwarder>)> =
             Vec::with_capacity(mounts.len() + models.len());
+        let mut pools = OriginPools::default();
+        let mut shared_tls = tls;
         let mut route = |name: &str, url: &str| -> Result<Arc<Forwarder>, String> {
             if name.trim().is_empty() || routes.iter().any(|(taken, _)| taken == name) {
                 return Err("route names must be nonempty and unique".into());
             }
-            let upstream = Arc::new(Upstream::with_telemetry(
+            let upstream = Arc::new(Upstream::with_shared_pool(
                 url,
-                tls.clone(),
+                &mut shared_tls,
                 Arc::clone(&config.telemetry),
+                &mut pools,
             )?);
             let forwarder = Arc::new(Forwarder::new(name, upstream, config));
             routes.push((name.to_owned(), Arc::clone(&forwarder)));
@@ -85,6 +95,7 @@ impl Router {
             mounts: mounted,
             models: by_model,
             root: None,
+            pools: pools.into_pools(),
             config: config.clone(),
         }))
     }
@@ -100,17 +111,27 @@ impl Router {
             tls,
             Arc::clone(&config.telemetry),
         )?);
+        let pools = vec![Arc::clone(upstream.pool())];
         let forwarder = Arc::new(Forwarder::new(SINGLE_ROUTE, upstream, config));
         Ok(Arc::new(Self {
             routes: vec![(SINGLE_ROUTE.to_owned(), Arc::clone(&forwarder))],
             mounts: Vec::new(),
             models: Vec::new(),
             root: Some(forwarder),
+            pools,
             config: config.clone(),
         }))
     }
     pub fn telemetry(&self) -> &Arc<Telemetry> {
         &self.config.telemetry
+    }
+    /// Distinct warm connections parked across this router's upstream pools.
+    ///
+    /// Routes that target the same `(scheme, host, port)` origin share a pool,
+    /// so summing each route's `idle_conns` would count shared sockets more
+    /// than once.
+    pub fn idle_conns(&self) -> usize {
+        self.pools.iter().map(|pool| pool.idle_count()).sum()
     }
     pub async fn negotiate_all(&self) {
         let mut probes = tokio::task::JoinSet::new();

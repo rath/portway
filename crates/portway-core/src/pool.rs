@@ -1,4 +1,4 @@
-//! One HTTP/1.1 connection pool per upstream, dialed and timed by hand.
+//! HTTP/1.1 connection pools per transport origin, dialed and timed by hand.
 //!
 //! Owning the dial is what makes the phase log honest: DNS, TCP and TLS are
 //! measured where they happen, and the socket's fd is captured before the
@@ -11,8 +11,12 @@
 //! because only the stream ended while the shared connection stayed up.
 //! HTTP/1.1 gives each request its own connection, so cancelling the request
 //! closes it.
+//!
+//! Routes in one [`Router`](crate::router::Router) that point at the same
+//! `(scheme, host, port)` origin share a single idle pool, so a warm socket
+//! opened by one mount or model serves another without paying a fresh dial.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
@@ -138,71 +142,32 @@ impl AsyncWrite for Stream {
     }
 }
 
-pub struct Upstream {
-    pub telemetry: Arc<crate::telemetry::Telemetry>,
-    pub base_path: String,
-    pub base: String,
-    pub authority: String,
+/// Transport origin key for sharing idle HTTP/1.1 connections across routes
+/// that differ only in their path prefix.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct OriginKey {
+    secure: bool,
     host: String,
     port: u16,
-    tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+fn canonical_host(host: &str) -> String {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => host.to_ascii_lowercase(),
+    }
+}
+
+/// Idle HTTP/1.1 connections to one `(scheme, host, port)` origin.
+pub(crate) struct IdlePool {
     idle: Mutex<VecDeque<PooledConn>>,
 }
 
-impl Upstream {
-    pub fn new(base: &str, tls: Option<Arc<rustls::ClientConfig>>) -> Result<Self, String> {
-        Self::with_telemetry(base, tls, Arc::default())
-    }
-    pub fn with_telemetry(
-        base: &str,
-        tls: Option<Arc<rustls::ClientConfig>>,
-        telemetry: Arc<crate::telemetry::Telemetry>,
-    ) -> Result<Self, String> {
-        let uri: Uri = base
-            .parse()
-            .map_err(|e| format!("invalid upstream URL: {e}"))?;
-        let host = uri
-            .host()
-            .ok_or_else(|| "upstream URL has no host".to_string())?
-            .to_string();
-        let secure = match uri.scheme_str() {
-            Some("https") => true,
-            None => return Err("upstream URL requires http:// or https://".into()),
-            Some("http") => false,
-            Some(other) => return Err(format!("unsupported upstream scheme {other}")),
-        };
-        if uri.query().is_some()
-            || base.contains('#')
-            || uri.authority().is_some_and(|a| a.as_str().contains('@'))
-        {
-            return Err("upstream URL must not contain credentials, query or fragment".into());
-        }
-        let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-        // The Host header keeps the port only when it is not the default, the
-        // same shape httpx puts on the wire.
-        let authority = match (secure, port) {
-            (true, 443) | (false, 80) => host.clone(),
-            _ => format!("{host}:{port}"),
-        };
-        let host = host
-            .strip_prefix('[')
-            .and_then(|h| h.strip_suffix(']'))
-            .unwrap_or(&host)
-            .to_owned();
-        Ok(Upstream {
-            telemetry,
-            base_path: uri.path().trim_end_matches('/').to_owned(),
-            base: base.trim_end_matches('/').to_string(),
-            authority,
-            host,
-            port,
-            tls: if secure {
-                Some(tls.unwrap_or_else(crate::server::tls_config))
-            } else {
-                None
-            },
+impl IdlePool {
+    pub(crate) fn new() -> Self {
+        IdlePool {
             idle: Mutex::new(VecDeque::new()),
-        })
+        }
     }
 
     fn checkout(&self) -> Option<PooledConn> {
@@ -251,7 +216,7 @@ impl Upstream {
         drop(evicted);
     }
 
-    pub fn idle_count(&self) -> usize {
+    pub(crate) fn idle_count(&self) -> usize {
         let mut stale = Vec::new();
         let count = {
             let mut idle = self.idle.lock().unwrap();
@@ -268,6 +233,179 @@ impl Upstream {
         };
         drop(stale);
         count
+    }
+}
+
+/// Shares one [`IdlePool`] per `(scheme, host, port)` origin while building a
+/// router, and hands back the distinct pools so router-wide counts never
+/// double-count shared sockets.
+#[derive(Default)]
+pub(crate) struct OriginPools {
+    by_origin: HashMap<OriginKey, Arc<IdlePool>>,
+    ordered: Vec<Arc<IdlePool>>,
+}
+
+impl OriginPools {
+    fn get_or_insert(&mut self, key: OriginKey) -> Arc<IdlePool> {
+        if let Some(pool) = self.by_origin.get(&key) {
+            return Arc::clone(pool);
+        }
+        let pool = Arc::new(IdlePool::new());
+        self.ordered.push(Arc::clone(&pool));
+        self.by_origin.insert(key, Arc::clone(&pool));
+        pool
+    }
+
+    pub(crate) fn into_pools(self) -> Vec<Arc<IdlePool>> {
+        self.ordered
+    }
+}
+
+struct ParsedUpstream {
+    base_path: String,
+    base: String,
+    authority: String,
+    host: String,
+    port: u16,
+    secure: bool,
+}
+
+impl ParsedUpstream {
+    fn parse(base: &str) -> Result<Self, String> {
+        let uri: Uri = base
+            .parse()
+            .map_err(|e| format!("invalid upstream URL: {e}"))?;
+        let host = uri
+            .host()
+            .ok_or_else(|| "upstream URL has no host".to_string())?
+            .to_string();
+        let secure = match uri.scheme_str() {
+            Some("https") => true,
+            None => return Err("upstream URL requires http:// or https://".into()),
+            Some("http") => false,
+            Some(other) => return Err(format!("unsupported upstream scheme {other}")),
+        };
+        if uri.query().is_some()
+            || base.contains('#')
+            || uri.authority().is_some_and(|a| a.as_str().contains('@'))
+        {
+            return Err("upstream URL must not contain credentials, query or fragment".into());
+        }
+        let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+        // The Host header keeps the port only when it is not the default, the
+        // same shape httpx puts on the wire.
+        let authority = match (secure, port) {
+            (true, 443) | (false, 80) => host.clone(),
+            _ => format!("{host}:{port}"),
+        };
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(&host)
+            .to_owned();
+        Ok(ParsedUpstream {
+            base_path: uri.path().trim_end_matches('/').to_owned(),
+            base: base.trim_end_matches('/').to_string(),
+            authority,
+            host,
+            port,
+            secure,
+        })
+    }
+
+    fn origin_key(&self) -> OriginKey {
+        OriginKey {
+            secure: self.secure,
+            host: canonical_host(&self.host),
+            port: self.port,
+        }
+    }
+}
+
+pub struct Upstream {
+    pub telemetry: Arc<crate::telemetry::Telemetry>,
+    pub base_path: String,
+    pub base: String,
+    pub authority: String,
+    host: String,
+    port: u16,
+    tls: Option<Arc<rustls::ClientConfig>>,
+    idle: Arc<IdlePool>,
+}
+
+impl Upstream {
+    pub fn new(base: &str, tls: Option<Arc<rustls::ClientConfig>>) -> Result<Self, String> {
+        Self::with_telemetry(base, tls, Arc::default())
+    }
+    pub fn with_telemetry(
+        base: &str,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        telemetry: Arc<crate::telemetry::Telemetry>,
+    ) -> Result<Self, String> {
+        let parsed = ParsedUpstream::parse(base)?;
+        let tls = if parsed.secure {
+            Some(tls.unwrap_or_else(crate::server::tls_config))
+        } else {
+            None
+        };
+        Ok(Self::from_parts(
+            parsed,
+            tls,
+            telemetry,
+            Arc::new(IdlePool::new()),
+        ))
+    }
+
+    pub(crate) fn with_shared_pool(
+        base: &str,
+        tls: &mut Option<Arc<rustls::ClientConfig>>,
+        telemetry: Arc<crate::telemetry::Telemetry>,
+        pools: &mut OriginPools,
+    ) -> Result<Self, String> {
+        let parsed = ParsedUpstream::parse(base)?;
+        let tls = if parsed.secure {
+            Some(Arc::clone(
+                tls.get_or_insert_with(crate::server::tls_config),
+            ))
+        } else {
+            None
+        };
+        let idle = pools.get_or_insert(parsed.origin_key());
+        Ok(Self::from_parts(parsed, tls, telemetry, idle))
+    }
+
+    fn from_parts(
+        parsed: ParsedUpstream,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        telemetry: Arc<crate::telemetry::Telemetry>,
+        idle: Arc<IdlePool>,
+    ) -> Self {
+        Upstream {
+            telemetry,
+            base_path: parsed.base_path,
+            base: parsed.base,
+            authority: parsed.authority,
+            host: parsed.host,
+            port: parsed.port,
+            tls,
+            idle,
+        }
+    }
+
+    pub(crate) fn pool(&self) -> &Arc<IdlePool> {
+        &self.idle
+    }
+
+    fn checkout(&self) -> Option<PooledConn> {
+        self.idle.checkout()
+    }
+
+    fn put(&self, conn: PooledConn) {
+        self.idle.put(conn);
+    }
+
+    pub fn idle_count(&self) -> usize {
+        self.idle.idle_count()
     }
 
     async fn dial(&self, clock: &PhaseClock) -> Result<PooledConn, UpstreamError> {
@@ -525,5 +663,77 @@ mod tests {
             vec![v6_a, v4_a, v6_b, v4_b]
         );
         assert_eq!(interleave_families(&[v4_a, v6_a]), vec![v4_a, v6_a]);
+    }
+
+    #[test]
+    fn origin_pools_share_same_origin_and_separate_distinct_origins() {
+        let mut pools = OriginPools::default();
+        let mut tls = None;
+        let telemetry: Arc<crate::telemetry::Telemetry> = Arc::default();
+
+        let http_a = Upstream::with_shared_pool(
+            "http://Example.COM/anthropic",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+        let http_b = Upstream::with_shared_pool(
+            "http://example.com:80/codex",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(http_a.pool(), http_b.pool()));
+        assert!(tls.is_none());
+
+        let v6_a = Upstream::with_shared_pool(
+            "https://[::1]:8443/a",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+        let v6_b = Upstream::with_shared_pool(
+            "https://[0:0:0:0:0:0:0:1]:8443/b",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(v6_a.pool(), v6_b.pool()));
+        assert!(Arc::ptr_eq(
+            v6_a.tls.as_ref().unwrap(),
+            v6_b.tls.as_ref().unwrap()
+        ));
+
+        let other_port = Upstream::with_shared_pool(
+            "http://example.com:8080/a",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+        let other_scheme = Upstream::with_shared_pool(
+            "https://example.com/a",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+        let other_host = Upstream::with_shared_pool(
+            "http://other.example/a",
+            &mut tls,
+            Arc::clone(&telemetry),
+            &mut pools,
+        )
+        .unwrap();
+
+        assert!(!Arc::ptr_eq(http_a.pool(), other_port.pool()));
+        assert!(!Arc::ptr_eq(http_a.pool(), other_scheme.pool()));
+        assert!(!Arc::ptr_eq(http_a.pool(), other_host.pool()));
+        assert!(!Arc::ptr_eq(http_a.pool(), v6_a.pool()));
+        assert_eq!(pools.into_pools().len(), 5);
     }
 }

@@ -275,7 +275,8 @@ pub struct StatsView {
     pub dict_backoff_secs: u64,
     /// None before a probe, or when observing historical request records.
     pub last_probe_ok: Option<bool>,
-    /// Warm connections parked in this model's pool.
+    /// Warm connections parked in this route's upstream pool (shared by routes
+    /// targeting the same transport origin).
     pub idle_conns: usize,
 }
 
