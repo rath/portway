@@ -109,6 +109,7 @@ name = "portway"
 base_url = "http://127.0.0.1:8787/codex"
 requires_openai_auth = true
 wire_api = "responses"
+supports_websockets = false
 ```
 
 Start Codex from your project directory:
@@ -129,6 +130,7 @@ Run `codex` without `-p portway` to use your usual provider again.
 | `base_url` | Portway's address including the `/codex` mount; do not append `/v1` |
 | `requires_openai_auth = true` | Uses Codex's existing OpenAI authentication; this example uses a ChatGPT login |
 | `wire_api = "responses"` | Explicitly selects the Responses API transport |
+| `supports_websockets = false` | Keeps Responses on HTTP streaming; Portway does not proxy WebSockets |
 
 No `env_key` is needed for the ChatGPT-login setup. In particular,
 `INFERENCE_API_KEY` is not a Portway requirement; a key for another inference
@@ -144,6 +146,80 @@ plain `codex`. See [official Codex profiles](https://learn.chatgpt.com/docs/conf
 
 Codex also fetches its model catalog with a bodiless `GET /codex/models`.
 The mount routes that request too, without needing a model name in Portway.
+
+### Optional: route account and workspace checks through Portway
+
+`[model_providers.portway].base_url` routes `/responses` and `/models`, while
+Codex startup still calls `chatgpt_base_url` (default
+`https://chatgpt.com/backend-api/`) directly for workspace routing discovery
+(`account/read`, which requests `GET /backend-api/wham/accounts/check`), rate
+limits (`/wham/usage`), and remote plugin metadata.
+
+On a normal network you can leave `chatgpt_base_url` unset. On a high-latency,
+lossy, or restricted network (such as airplane Wi-Fi), direct TLS handshakes to
+`chatgpt.com` can exceed Codex's workspace-routing timeout (two attempts
+totalling 15 seconds) and exit with:
+
+```text
+Error: account/read failed: workspace routing discovery timed out (code -32603)
+```
+
+To route those startup requests through Portway, add a `chatgpt` mount pointing
+at the origin root (not `/backend-api`) on both hops:
+
+```toml
+# receiver
+[upstreams]
+codex = "https://chatgpt.com/backend-api/codex"
+chatgpt = "https://chatgpt.com"
+```
+
+```toml
+# sender
+[upstreams]
+codex = "https://gateway.example.com/codex"
+chatgpt = "https://gateway.example.com/chatgpt"
+```
+
+Codex enforces two rules on `chatgpt_base_url`:
+
+1. **Include `/backend-api/` in the path.** Without `/backend-api/`, Codex
+   requests `/api/codex/accounts/check` instead of `/wham/accounts/check` and
+   receives `404`.
+2. **Use an `https://` origin.** Codex rejects `http://` with
+   `workspace backend must use an HTTPS origin without credentials`, even when
+   the check itself returns `200`. Because Portway does not terminate inbound
+   TLS ([FAQ](faq.md#does-it-support-http2-websockets-streaming-uploads-or-inbound-tls)),
+   put an HTTPS reverse proxy in front of Portway:
+   - **Existing HTTPS gateway:** expose `/chatgpt` on your gateway and set
+     `chatgpt_base_url = "https://gateway.example.com/chatgpt/backend-api/"` in
+     `~/.codex/portway.config.toml`.
+   - **Loopback TLS on a slow or lossy link:** terminating TLS on the same
+     machine avoids remote TLS handshakes over the slow hop; requests ride
+     Portway's pooled connection to the receiver instead. For example, with
+     Caddy in front of a local sender on `127.0.0.1:8787`:
+
+     ```sh
+     caddy reverse-proxy --from https://127.0.0.1:8789 --to http://127.0.0.1:8787 --internal-certs
+     ```
+
+     Then set `chatgpt_base_url = "https://127.0.0.1:8789/chatgpt/backend-api/"`
+     in `~/.codex/portway.config.toml`. If your local CA is not in the OS trust
+     store, concatenate the system CA bundle (for example `/etc/ssl/cert.pem`)
+     with your local CA certificate into one PEM file and export
+     `CODEX_CA_CERTIFICATE` pointing to that combined bundle. Do not point
+     `CODEX_CA_CERTIFICATE` at the local CA alone: Codex replaces the default
+     root store when that variable is set, which would break direct HTTPS calls
+     such as token refreshes against `auth.openai.com`.
+
+On an unstable link you can also raise Codex's provider retry and idle budgets
+in `[model_providers.portway]`:
+
+```toml
+request_max_retries = 6
+stream_max_retries = 8
+stream_idle_timeout_ms = 600000
+```
 
 ### Optional: use an OpenAI API key
 
@@ -261,4 +337,7 @@ costs nothing worth saving.
 | Codex: `404 Not Found: {"detail":"Not Found"}` from the vendor at `…/v1/responses` | The base URL has `/v1` after the mount; end it at `/codex` |
 | Portway: `No upstream is mounted at "/v1/messages"` | The base URL does not end in a mount name; the message lists them |
 | `401` from the vendor | The request carried no credential the vendor accepts; Portway adds none. `codex login`, or Claude Code's own login or `ANTHROPIC_API_KEY` |
-| Codex logs `failed to refresh available models` | The mount's upstream does not serve Codex's catalog at `/models`; Codex continues with its built-in list |
+| Codex logs `failed to refresh available models` | The mount's upstream does not serve Codex's catalog at `/models`, or the 5 s catalog request timed out on a slow link; Codex continues with its cached or built-in list |
+| Codex: `account/read failed: workspace routing discovery timed out (code -32603)` | `chatgpt_base_url` bypasses Portway and hits `chatgpt.com` directly; route it through a `chatgpt` mount behind HTTPS ([above](#optional-route-account-and-workspace-checks-through-portway)) |
+| Codex: `workspace backend must use an HTTPS origin without credentials` | `chatgpt_base_url` used `http://`; Codex requires an `https://` origin for workspace routing |
+| Codex: `404` on `/api/codex/accounts/check` | `chatgpt_base_url` does not contain `/backend-api/`; mount `https://chatgpt.com` and end `chatgpt_base_url` with `/backend-api/` |

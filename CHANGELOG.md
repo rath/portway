@@ -14,6 +14,8 @@ version may contain breaking changes.
   and models pointing at the same receiver reuse warm connections instead of
   dialling separately. Add `Router::idle_conns()` so dashboard totals count
   distinct idle sockets once across shared pools.
+- Document routing Codex `chatgpt_base_url` workspace checks through Portway
+  over HTTPS for slow or restricted networks in [CLI setup](docs/cli-setup.md).
 
 ## [0.4.4] - 2026-11-29
 
