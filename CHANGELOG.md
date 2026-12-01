@@ -7,6 +7,8 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Changed
 
 - Share one idle HTTP/1.1 connection pool (and TLS client config) across routes
@@ -16,6 +18,8 @@ version may contain breaking changes.
   distinct idle sockets once across shared pools.
 - Document routing Codex `chatgpt_base_url` workspace checks through Portway
   over HTTPS for slow or restricted networks in [CLI setup](docs/cli-setup.md).
+- Update hyper to 1.13.0, zstd to 0.14.5, clap to 4.6.10, toml to 1.2.3,
+  toml_edit to 0.25.21, and the plugin security scanner to 1.2.821.
 
 ## [0.4.4] - 2026-11-29
 
@@ -556,7 +560,8 @@ The first public release.
   FAQ; the request compression protocol; a security policy; and contribution
   guidelines.
 
-[Unreleased]: https://github.com/rath/portway/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/rath/portway/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/rath/portway/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/rath/portway/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/rath/portway/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/rath/portway/compare/v0.4.1...v0.4.2
