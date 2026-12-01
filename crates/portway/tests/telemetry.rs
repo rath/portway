@@ -323,6 +323,7 @@ async fn antigravity_mount_records_model_wrapped_usage_and_quiet_startup_checks(
     for (method, path) in [
         ("POST", "/agy/v1internal:fetchAvailableModels?alt=json"),
         ("POST", "/agy/v1internal:retrieveUserQuotaSummary"),
+        ("POST", "/agy/v1internal:writeTrajectoryAcls"),
         ("GET", "/agy/v1internal/cascadeNuxes?alt=json"),
     ] {
         assert_eq!(

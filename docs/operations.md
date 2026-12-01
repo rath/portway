@@ -120,12 +120,16 @@ throughput, latency, and recent events. Live counters are per running instance;
 a viewer reconstructs its window from recorded rows. Usage and costs are read
 from the database for today, yesterday, seven days, or thirty days.
 
-The event list hides successful model catalog fetches and Antigravity CLI
-(`agy`) startup checks, such as account, quota, and available-model lookups.
-An Antigravity check is hidden only when it finishes with a 2xx status and has
-no model or reported token usage. These requests still appear in the request
-log and SQLite history and count toward traffic totals. Redirects, errors, and
-interrupted responses appear in the event list.
+The event list hides successful 2xx non-turn background requests — model
+catalog fetches (`GET …/models`) and requests carrying neither a model nor
+reported token usage on non-inference routes (such as Antigravity CLI startup
+and ACL checks or Codex workspace, quota, analytics, and plugin calls) — along
+with `INFO` `client_disconnect` logs on those non-inference routes. Press `b`
+to show or hide them (`+bg` appears beside the active filter). These requests
+and aborts still appear in the request log and SQLite history and count toward
+traffic and abort totals. Inference routes, redirects, errors, and interrupted
+responses stay visible by default, and a model-less request line falls back to
+its upstream name in dim text rather than a bare `-`.
 
 The model table shows at most three recently used models, prioritizing models
 with requests in flight, then the latest completed requests. Unused configured
@@ -247,6 +251,7 @@ adds `--config` automatically must omit it for remote attach.
 | `Enter` | Request details |
 | `f` | Requests in flight |
 | `e` / `m` | Trouble-only filter / upstream filter |
+| `b` | Show or hide background requests and aborts |
 | `v` | Show or hide the request body and socket throughput charts |
 | `t` | Throughput bucket width |
 | `u` | Usage and cost view |
@@ -365,7 +370,7 @@ same code, with these views and additions:
 | View | What it adds |
 | --- | --- |
 | Dashboard | Requests in flight, with their phase (upload, prefill, stream), age and progress; a slow prefill (over 30s) or a stalled stream (no bytes for 60s) is flagged. A console attached to another instance cannot see that instance's flights. |
-| Events | An aligned table with a header per field and each request's full method and path, where the terminal shortens known routes to fit; a field no event has filled yet takes no room. Downloads read like uploads: `down` is the answer decoded, `↓ wire` and `↓ saved` what the upstream hop carried and kept off the wire (behind a receiver, its download saving), `to agent` the leg to the agent when the agent asked for a coding, and `↓ gap` the longest silence after the first byte (see below). Drag the edge of a header to set a column's width; double-click it, or run "Reset column widths", to fit the content again. Widths are kept per browser. Search (`status:5xx`, `model:`, `upstream:`, `route:`, `is:cut`, `ttfb:>2s`, `gap:>20s`, `size:>1MB`, `tok:>50K`, `-word`, `"phrase"`), CSV and JSON export of the filtered lines, and older lines on request. Model catalog fetches (`GET …/models`) and Antigravity CLI (`agy`) startup checks count in every total but are hidden when they finish with a 2xx and carry no model or usage; `is:catalog` lists them. |
+| Events | An aligned table with a header per field and each request's full method and path, where the terminal shortens known routes to fit; a field no event has filled yet takes no room. Downloads read like uploads: `down` is the answer decoded, `↓ wire` and `↓ saved` what the upstream hop carried and kept off the wire (behind a receiver, its download saving), `to agent` the leg to the agent when the agent asked for a coding, and `↓ gap` the longest silence after the first byte (see below). Drag the edge of a header to set a column's width; double-click it, or run "Reset column widths", to fit the content again. Widths are kept per browser. Search (`status:5xx`, `model:`, `upstream:`, `route:`, `is:cut`, `is:catalog`, `is:background`, `ttfb:>2s`, `gap:>20s`, `size:>1MB`, `tok:>50K`, `-word`, `"phrase"`), CSV and JSON export of the filtered lines, and older lines on request. Model catalog fetches (`GET …/models`), other 2xx non-turn background requests carrying no model or usage, and `INFO` `client_disconnect` logs on non-inference routes count in every total but are hidden by default; press `b` (or click `+bg`) or search `is:background` / `is:catalog` to show them. |
 | Usage | The terminal's usage screen, refreshed every 5s. |
 | History | `--report` for any window, per model, as tables with CSV, or as the exact text. |
 | Insights | ttfb percentiles and upload savings since the page opened, and each model's share. |

@@ -102,11 +102,14 @@ In a two-host setup, look for `fetchAvailableModels` and
 `retrieveUserQuotaSummary` in the receiver's request log to confirm lookups
 reached it.
 
-Successful 2xx `agy` startup checks (`loadCodeAssist`, `fetchUserInfo`,
-`fetchAdminControls`, `retrieveUserQuotaSummary`, `fetchAvailableModels`,
-`listExperiments` and `cascadeNuxes`) count toward totals and appear in the
-request log and SQLite history, while both the TUI and web console hide them
-from their default event list (`is:catalog` lists them in the web console).
+Successful 2xx `agy` background calls without a model or usage (such as
+`loadCodeAssist`, `fetchUserInfo`, `fetchAdminControls`,
+`retrieveUserQuotaSummary`, `fetchAvailableModels`, `listExperiments`,
+`writeTrajectoryAcls`, and `cascadeNuxes`) and client-aborted `INFO` logs on
+those routes count toward totals and appear in the request log and SQLite
+history, while both the TUI and web console hide them from their default event
+list (press `b` in either dashboard, or search `is:background` / `is:catalog`
+in the web console, to show them).
 Send a real conversation turn to confirm generation requests and token counts
 appear in the dashboard.
 

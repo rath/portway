@@ -101,7 +101,11 @@ export function requestLine(event, columns) {
         if (!event.complete) line.glue("✂", "time");
         break;
       case "model":
-        line.word(displayModel(event.model) || "-", "model");
+        if (event.model) {
+          line.word(displayModel(event.model), "model");
+        } else {
+          line.word(displayModel(event.upstream) || "-", "dim");
+        }
         break;
       case "route":
         line.word(event.route, event.route_known ? "dim" : "bold");

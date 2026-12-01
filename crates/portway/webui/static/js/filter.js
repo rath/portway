@@ -10,9 +10,11 @@
 //   route:chat     method + path (substring)
 //   level:warning  log level, WARNING and up with level:>=warning
 //   is:cut is:trouble is:log is:request is:fresh is:reused is:coded
-//   is:catalog     model catalog and client startup lookups (GET …/models and
-//                  Antigravity checks), which are otherwise left out unless
-//                  they failed (board::background_lookup)
+//   is:catalog     non-turn background requests (model catalogs, client startup,
+//                  quota, analytics, plugin checks), hidden on 2xx completion
+//                  unless toggled on (board::background_lookup)
+//   is:background  all background requests and background client_disconnect logs
+//                  (board::is_quiet / board::background_disconnect_log)
 //   ttfb:>2s  gap:>20s  size:>1MB  down:>10KB  tok:>50K   compare a number
 
 import { displayModel, aliasRevision } from "./modelnames.js";
@@ -127,7 +129,8 @@ function term({ text, phrase }) {
           case "reused": return request((event) => event.reused);
           case "coded": return request((event) => event.coding != null);
           case "catalog": return request((event) => event.catalog === true);
-          default: return `is: wants cut, trouble, log, request, fresh, reused, coded or catalog, not "${raw}"`;
+          case "background": return (event) => (event.kind === "request" && event.catalog === true) || quiet(event);
+          default: return `is: wants cut, trouble, log, request, fresh, reused, coded, catalog or background, not "${raw}"`;
         }
       case "ttfb": {
         const [op, value] = comparison(raw);
@@ -183,29 +186,41 @@ export function searchText(event) {
   return text;
 }
 
-/** A catalog or client startup lookup answered with a 2xx in full: counted, but not a line. */
-const quiet = (event) => event.catalog === true && event.status >= 200 && event.status < 300 && event.complete;
+/** A quiet background request (2xx complete) or background client_disconnect log: counted, hidden by default. */
+const quiet = (event) => {
+  if (typeof event.quiet === "boolean") return event.quiet;
+  return event.kind === "request" && event.catalog === true && event.status >= 200 && event.status < 300 && event.complete;
+};
 
 /**
  * A query compiled once: `{ test, errors }`. An empty query accepts every
- * line, which leaves out a successful catalog fetch unless the query asks for
- * `is:catalog`; a malformed term is reported and left out.
+ * non-quiet line, leaving out successful background requests and background
+ * client_disconnect logs unless `showBackground` is on or the query asks for
+ * `is:catalog` / `is:background`; a malformed term is reported and left out.
  */
-export function compile(query) {
+export function compile(query, { showBackground = false } = {}) {
   const errors = [];
   const tests = [];
   let catalog = false;
+  let background = showBackground;
   for (const parsed of tokenize(query || "")) {
     const predicate = term(parsed);
     if (typeof predicate === "string") {
       errors.push(predicate);
       continue;
     }
-    if (!parsed.negated && parsed.text.toLowerCase() === "is:catalog") catalog = true;
+    if (!parsed.negated) {
+      const token = parsed.text.toLowerCase();
+      if (token === "is:catalog") catalog = true;
+      if (token === "is:background") background = true;
+    }
     tests.push(parsed.negated ? (event) => !predicate(event) : predicate);
   }
+  const allowed = (event) => background
+    || !quiet(event)
+    || (catalog && event.kind === "request" && event.catalog === true);
   return {
-    test: (event) => (catalog || !quiet(event)) && tests.every((predicate) => predicate(event)),
+    test: (event) => allowed(event) && tests.every((predicate) => predicate(event)),
     errors,
     empty: tests.length === 0,
   };

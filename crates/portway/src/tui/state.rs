@@ -96,7 +96,7 @@ impl Column {
             Column::Time => "when the relay ended",
             Column::Status => "the code the agent got",
             Column::Cut => "one cell: ✂ on a cut relay",
-            Column::Model => "the model the turn named; - when it named none",
+            Column::Model => "the model the turn named, or the upstream when none",
             Column::Route => "method and path, + . on a fresh dial",
             Column::Sizes => "raw → wire, ratio, upload time",
             Column::Ttfb => "first byte of the answer",
@@ -182,11 +182,13 @@ impl Entry {
         }
     }
 
-    /// Successful catalog and client startup checks still count toward traffic totals.
+    /// Quiet background requests (2xx complete non-turn lookups) and
+    /// client-initiated disconnect INFO logs on non-inference routes still
+    /// count toward traffic and abort totals.
     fn is_quiet(&self) -> bool {
         match self {
             Entry::Request(record) => board::is_quiet(record),
-            Entry::Log { .. } => false,
+            Entry::Log { level, message, .. } => board::background_disconnect_log(*level, message),
         }
     }
 }
@@ -216,8 +218,8 @@ impl Filter {
         }
     }
 
-    fn accepts(&self, entry: &Entry) -> bool {
-        if entry.is_quiet() {
+    fn accepts(&self, entry: &Entry, show_background: bool) -> bool {
+        if !show_background && entry.is_quiet() {
             return false;
         }
         match self {
@@ -239,6 +241,9 @@ pub struct State {
     /// Last observed request per route, independent of event filters/eviction.
     model_recency: BTreeMap<String, u64>,
     pub filter: Filter,
+    /// Whether quiet background requests and background disconnect logs appear
+    /// in the event list (`b` toggles it).
+    pub show_background: bool,
     /// Viewport pinned to the newest line. Any upward move leaves it.
     pub follow: bool,
     /// Highlighted line, and the line at the top of the viewport.
@@ -345,6 +350,7 @@ impl State {
             next_seq: 0,
             model_recency: BTreeMap::new(),
             filter: Filter::All,
+            show_background: false,
             follow: true,
             cursor: 0,
             top: 0,
@@ -450,7 +456,7 @@ impl State {
         };
         let seq = self.next_seq;
         self.next_seq += 1;
-        if self.filter.accepts(&entry) {
+        if self.filter.accepts(&entry, self.show_background) {
             push_capped(&mut self.filtered, seq, EVENT_CAPACITY);
         }
         if self.entries.len() == EVENT_CAPACITY {
@@ -933,10 +939,19 @@ impl State {
 
     pub fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;
+        self.rebuild_filtered();
+    }
+
+    pub fn toggle_background(&mut self) {
+        self.show_background = !self.show_background;
+        self.rebuild_filtered();
+    }
+
+    fn rebuild_filtered(&mut self) {
         self.filtered = self
             .entries
             .iter()
-            .filter(|row| self.filter.accepts(&row.entry))
+            .filter(|row| self.filter.accepts(&row.entry, self.show_background))
             .map(|row| row.seq)
             .collect();
         // The old anchor may not be in the new list at all.

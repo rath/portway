@@ -34,7 +34,9 @@ export const CELLS = [
   },
   {
     key: "model", always: true, column: "model", label: "model", cap: 48, note: "the model the turn named; - when it named none",
-    read: (e) => ({ text: displayModel(e.model) || "-", tone: "model", title: e.model || "no model named" }),
+    read: (e) => (e.model
+      ? { text: displayModel(e.model), tone: "model", title: e.model }
+      : { text: "-", tone: "dim", title: "no model named" }),
   },
   {
     key: "upstream", column: "model", label: "upstream", cap: 32, note: "the upstream the turn went to, when it is not the model",

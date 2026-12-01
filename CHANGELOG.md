@@ -7,6 +7,24 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Toggle background requests and non-inference `client_disconnect` logs in both
+  the TUI and web console with `b` (and the web `+bg` button / `is:background`
+  filter), with `+bg` shown in the TUI event filter status when active.
+
+### Changed
+
+- Generalize default event-list background filtering in `board` to hide
+  successful 2xx non-turn requests carrying no model or token usage (such as
+  Codex `chatgpt_base_url` analytics, quota, and plugin checks and Antigravity
+  startup/ACL calls) as well as `INFO` `client_disconnect` logs on
+  non-inference routes, while keeping inference routes, redirects, errors, cut
+  responses, and all traffic/abort counters intact.
+- Display model-less request lines with their upstream name in dim text instead
+  of a bare `-` in the TUI and web event line (keeping `-` in the detail view
+  and web table's separate `model` column).
+
 ## [0.5.0] - 2026-12-01
 
 ### Changed

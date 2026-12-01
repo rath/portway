@@ -706,6 +706,7 @@ fn key_press_action(key: KeyEvent, state: &mut State, settings: &Settings) -> Ac
             state.set_filter(next);
         }
         KeyCode::Char('m') => state.cycle_filter(),
+        KeyCode::Char('b') => state.toggle_background(),
         KeyCode::Char('u') => {
             state.open_usage();
             state.help = false;
@@ -933,6 +934,56 @@ mod tests {
         assert!(state.help);
         key(KeyCode::Esc, &mut state);
         assert!(!state.help);
+    }
+
+    #[test]
+    fn b_toggles_quiet_background_requests_and_disconnect_logs() {
+        use crate::forwarder::Coding;
+        use crate::telemetry::RequestRecord;
+
+        let mut state = State::new();
+        state.push(Event::Request(Arc::new(RequestRecord {
+            stamp: "12:00:00".into(),
+            upstream: "chatgpt".into(),
+            model: String::new(),
+            tier: None,
+            method: http::Method::POST,
+            path: "/backend-api/codex/analytics-events/events".into(),
+            status: 200,
+            dns: None,
+            tcp: None,
+            tls: None,
+            body_len: 300,
+            wire_len: 280,
+            coding: Coding::Zstd,
+            upload: Some(0.01),
+            ttfb: 0.2,
+            received: 35,
+            received_wire: 47,
+            received_agent: 35,
+            upstream_encoding: "identity".into(),
+            agent_encoding: None,
+            download: Some(0.001),
+            max_gap: None,
+            complete: true,
+            usage: None,
+            flight: None,
+        })));
+        state.push(Event::Log {
+            stamp: "12:00:01".into(),
+            level: Level::Info,
+            message: "GET /backend-api/ps/plugins/tooling-state/turtle -> upstream=chatgpt reason=client_disconnect phase=response_headers elapsed=0.128s | agent left before the first byte".into(),
+        });
+        assert!(!state.show_background);
+        assert!(state.is_empty());
+
+        key(KeyCode::Char('b'), &mut state);
+        assert!(state.show_background);
+        assert_eq!(state.len(), 2);
+
+        key(KeyCode::Char('b'), &mut state);
+        assert!(!state.show_background);
+        assert!(state.is_empty());
     }
 
     /// A data dir holding one recorded answer, for the screens that read the file

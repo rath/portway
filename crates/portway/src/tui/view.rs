@@ -1766,10 +1766,19 @@ fn request_line(
                 }
             }
             Column::Model => {
-                line.word(Span::styled(
-                    shown_model(display(aliases, &record.model)).to_string(),
-                    Style::default().fg(t.model),
-                ));
+                if record.model.is_empty() {
+                    let label = if record.upstream.is_empty() {
+                        "-"
+                    } else {
+                        display(aliases, &record.upstream)
+                    };
+                    line.word(Span::styled(label.to_string(), Style::default().fg(t.dim)));
+                } else {
+                    line.word(Span::styled(
+                        display(aliases, &record.model).to_string(),
+                        Style::default().fg(t.model),
+                    ));
+                }
             }
             Column::Route => {
                 line.word(route(t, record));
@@ -1949,12 +1958,13 @@ fn events(state: &State, width: u16) -> Paragraph<'static> {
         position,
         Span::styled(
             format!(
-                " · {} lines · filter {} ",
+                " · {} lines · filter {}{} ",
                 state.len(),
                 match &state.filter {
                     crate::tui::state::Filter::Upstream(id) => display(&state.aliases, id),
                     _ => state.filter.label(),
-                }
+                },
+                if state.show_background { " +bg" } else { "" },
             ),
             Style::default().fg(t.dim),
         ),
@@ -1997,6 +2007,7 @@ fn footer(state: &State, width: u16) -> Paragraph<'static> {
         ("f", "flights"),
         ("e", "trouble"),
         ("m", "upstream"),
+        ("b", "bg"),
         ("u", "usage"),
         ("v", "charts"),
         ("t", "buckets"),
@@ -2263,6 +2274,7 @@ fn help_lines(t: &Theme) -> Vec<Line<'static>> {
         ("f", "requests in flight, live"),
         ("e", "only 4xx/5xx, cut streams and warnings"),
         ("m", "cycle the upstream filter"),
+        ("b", "show or hide background requests and aborts"),
         ("u", "tokens and cost per model, by window"),
         ("v", "show or hide the charts"),
         ("t", "1s / 10s / 60s traffic buckets"),
@@ -4043,44 +4055,89 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_startup_checks_count_without_crowding_the_event_list() {
+    fn background_requests_and_disconnect_logs_hide_by_default_and_reveal_with_toggle() {
         use crate::tui::state::Filter;
         use http::Method;
 
         let mut state = State::new();
-        let request = |method, path: &str| RequestRecord {
-            upstream: "google".into(),
+        state.viewport = 20;
+        let request = |upstream: &str, method, path: &str| RequestRecord {
+            upstream: upstream.into(),
             method,
             path: path.into(),
             ..record("", 200)
         };
-        let checks = [
-            (Method::POST, "/v1internal:loadCodeAssist"),
-            (Method::POST, "/v1internal:fetchUserInfo"),
-            (Method::POST, "/v1internal:fetchAdminControls"),
-            (Method::POST, "/google/v1internal:retrieveUserQuotaSummary"),
-            (Method::POST, "/v1internal:fetchAvailableModels?alt=json"),
-            (Method::POST, "/v1internal:listExperiments"),
-            (Method::GET, "/google/v1internal/cascadeNuxes?alt=json"),
+        let quiet = [
+            ("google", Method::POST, "/v1internal:loadCodeAssist"),
+            ("google", Method::POST, "/v1internal:fetchUserInfo"),
+            ("google", Method::POST, "/v1internal:fetchAdminControls"),
+            (
+                "google",
+                Method::POST,
+                "/google/v1internal:retrieveUserQuotaSummary",
+            ),
+            (
+                "google",
+                Method::POST,
+                "/v1internal:fetchAvailableModels?alt=json",
+            ),
+            ("google", Method::POST, "/v1internal:listExperiments"),
+            ("google", Method::POST, "/v1internal:writeTrajectoryAcls"),
+            (
+                "google",
+                Method::GET,
+                "/google/v1internal/cascadeNuxes?alt=json",
+            ),
+            (
+                "chatgpt",
+                Method::POST,
+                "/backend-api/codex/analytics-events/events",
+            ),
+            ("chatgpt", Method::GET, "/backend-api/wham/usage"),
+            ("chatgpt", Method::GET, "/backend-api/ps/plugins/installed"),
         ];
-        for (method, path) in checks {
-            state.push(Event::Request(Arc::new(request(method, path))));
+        for (upstream, method, path) in quiet {
+            state.push(Event::Request(Arc::new(request(upstream, method, path))));
         }
-        assert_eq!(state.seen, 7);
+        state.push(Event::Log {
+            stamp: "23:41:03".into(),
+            level: Level::Info,
+            message: "GET /backend-api/ps/plugins/tooling-state/turtle -> upstream=chatgpt reason=client_disconnect phase=response_headers elapsed=0.128s | agent left before the first byte".into(),
+        });
+        assert_eq!(state.seen, 11);
         assert!(state.is_empty());
-        state.set_filter(Filter::Upstream("google".into()));
+        state.set_filter(Filter::Upstream("chatgpt".into()));
         assert!(state.is_empty());
 
-        let check = request(Method::POST, "/v1internal:loadCodeAssist");
-        for (status, complete) in [(302, true), (403, true), (200, false)] {
+        // Toggling background events on reveals them under the current filter
+        // and annotates the event header with +bg.
+        state.toggle_background();
+        assert_eq!(state.len(), 3);
+        let out = screen(140, 30, &state);
+        assert!(out.contains("filter chatgpt +bg"), "{out}");
+        assert!(out.contains("chatgpt"), "{out}");
+        state.set_filter(Filter::All);
+        assert_eq!(state.len(), 12);
+        let all_out = screen(140, 30, &state);
+        assert!(all_out.contains("filter all +bg"), "{all_out}");
+        assert!(all_out.contains("tooling-state/turtle"), "{all_out}");
+        state.toggle_background();
+        assert!(state.is_empty());
+
+        let check = request("google", Method::POST, "/v1internal:loadCodeAssist");
+        for (status, complete) in [(302, true), (403, true), (451, true), (200, false)] {
             let mut problem = check.clone();
             problem.status = status;
             problem.complete = complete;
             state.push(Event::Request(Arc::new(problem)));
         }
         for visible in [
-            request(Method::POST, "/v1internal:streamGenerateContent?alt=sse"),
-            request(Method::GET, "/v1internal:fetchUserInfo"),
+            request(
+                "google",
+                Method::POST,
+                "/v1internal:streamGenerateContent?alt=sse",
+            ),
+            request("anthropic", Method::POST, "/v1/messages"),
             RequestRecord {
                 model: "model-a".into(),
                 ..check.clone()
@@ -4092,9 +4149,50 @@ mod tests {
         ] {
             state.push(Event::Request(Arc::new(visible)));
         }
-        assert_eq!(state.len(), 7);
+        // Turn client_disconnect logs stay visible by default.
+        state.push(Event::Log {
+            stamp: "23:41:04".into(),
+            level: Level::Info,
+            message: "POST /responses -> 200 | upstream=codex reason=client_disconnect phase=response_body elapsed=5.000s".into(),
+        });
+        assert_eq!(state.len(), 9);
         state.set_filter(Filter::Trouble);
-        assert_eq!(state.len(), 2);
+        assert_eq!(state.len(), 3);
+    }
+
+    #[test]
+    fn model_less_request_line_falls_back_to_dim_upstream_while_detail_keeps_dash() {
+        let mut req = record("", 451);
+        req.upstream = "chatgpt".into();
+        req.method = http::Method::POST;
+        req.path = "/backend-api/ps/mcp".into();
+        let line = request_line(
+            &TERMINAL,
+            &req,
+            Columns::parse("model").unwrap(),
+            &ModelAliases::default(),
+        );
+        assert_eq!(text(&line), "chatgpt");
+        assert_eq!(line.spans[0].style.fg, Some(TERMINAL.dim));
+
+        let mut bare = req.clone();
+        bare.upstream.clear();
+        let bare_line = request_line(
+            &TERMINAL,
+            &bare,
+            Columns::parse("model").unwrap(),
+            &ModelAliases::default(),
+        );
+        assert_eq!(text(&bare_line), "-");
+        assert_eq!(bare_line.spans[0].style.fg, Some(TERMINAL.dim));
+
+        let details = detail_lines(&TERMINAL, &req, &ModelAliases::default())
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(details.contains("upstream        chatgpt"), "{details}");
+        assert!(details.contains("model           -"), "{details}");
     }
 
     /// A theme that paints its own ground paints all of it. A cell left at

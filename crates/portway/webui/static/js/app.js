@@ -50,6 +50,7 @@ const state = {
   events: new EventStore(),
   flights: new Flights(),
   filterMode: "all",
+  showBackground: false,
   query: "",
   columns: savedColumns(),
   follow: true,
@@ -130,6 +131,10 @@ const ctx = {
   },
   setMode(mode) {
     state.filterMode = mode;
+    applyFilter();
+  },
+  toggleBackground() {
+    state.showBackground = !state.showBackground;
     applyFilter();
   },
   setQuery(text) {
@@ -242,7 +247,7 @@ function expired() {
 // ------------------------------------------------------------------ filters
 
 function applyFilter() {
-  const compiled = compile(state.query);
+  const compiled = compile(state.query, { showBackground: state.showBackground });
   fill($("#query-errors"), compiled.errors.join(" · "));
   state.events.setFilter((event) => modeAccepts(state.filterMode, event) && compiled.test(event));
   state.follow = true;
@@ -261,6 +266,8 @@ function renderModes() {
     title: mode,
     text: mode === "all" || mode === "trouble" ? mode : displayModel(mode),
   })));
+  const bg = $("#toggle-background");
+  if (bg) bg.setAttribute("aria-pressed", state.showBackground ? "true" : "false");
 }
 
 // ----------------------------------------------------------------- snapshot
@@ -578,6 +585,7 @@ function paletteCommands() {
     ...inUse(state.models).map((model) => ({ name: `Filter: ${displayModel(model.name)}`, hint: model.name, run: () => ctx.setMode(model.name) })),
     { name: "Search events", hint: "/", run: () => focusSearch() },
     { name: "Clear the search", hint: "search", run: () => ctx.setQuery("") },
+    { name: `${state.showBackground ? "Hide" : "Show"} background requests and aborts`, hint: "b", run: () => ctx.toggleBackground() },
     ...COLUMNS.map((column) => ({
       name: `${state.columns.has(column.name) ? "Hide" : "Show"} column: ${column.name}`,
       hint: column.note,
@@ -689,6 +697,7 @@ document.addEventListener("keydown", (event) => {
     },
     e: () => ctx.setMode(state.filterMode === "trouble" ? "all" : "trouble"),
     m: () => ctx.setMode(nextMode(state.filterMode, inUse(state.models).map((model) => model.name))),
+    b: () => ctx.toggleBackground(),
     t: () => ctx.setScale(SCALES[(SCALES.indexOf(state.scale) + 1) % SCALES.length]),
     c: () => openColumns(ctx),
   } : {};
@@ -714,6 +723,7 @@ $("#stop").addEventListener("click", () => openStop(ctx));
 $("#open-palette").addEventListener("click", () => openPalette(paletteCommands()));
 $("#open-help").addEventListener("click", () => openHelp());
 $("#columns-button").addEventListener("click", () => openColumns(ctx));
+$("#toggle-background").addEventListener("click", () => ctx.toggleBackground());
 $("#export-csv").addEventListener("click", () => exportEvents("csv"));
 $("#export-json").addEventListener("click", () => exportEvents("json"));
 $("#load-older").addEventListener("click", () => loadOlder());

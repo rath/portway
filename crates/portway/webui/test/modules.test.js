@@ -210,20 +210,39 @@ test("an upstream nothing has used yet is left out", () => {
   assert.deepEqual(inUse([]), []);
 });
 
-test("a catalog or startup lookup is counted, not listed, unless it failed or is asked for", () => {
+test("a catalog, background request, or background disconnect log is hidden unless asked for", () => {
   const fetch = { method: "GET", path: "/codex/models", route: "GET /codex/models", route_known: false, catalog: true, model: "", upstream: "codex", body_len: 0, wire_len: 0, usage: null };
-  const startup = { method: "POST", path: "/v1internal:fetchAvailableModels", route: "POST /v1internal:fetchAvailableModels", route_known: false, catalog: true, model: "", upstream: "agy", body_len: 0, wire_len: 0, usage: null };
+  const startup = { method: "POST", path: "/v1internal:fetchAvailableModels", route: "POST /v1internal:fetchAvailableModels", route_known: false, catalog: true, quiet: true, model: "", upstream: "agy", body_len: 0, wire_len: 0, usage: null };
+  const bgAbort = log({ seq: 9, level: "INFO", message: "GET /backend-api/ps/plugins/tooling-state/turtle -> upstream=chatgpt reason=client_disconnect", trouble: false, quiet: true });
+  const turnAbort = log({ seq: 10, level: "INFO", message: "POST /responses -> 200 | upstream=codex reason=client_disconnect", trouble: false, quiet: false });
   const events = [
-    request(), request({ seq: 4, ...fetch }), request({ seq: 5, ...fetch, status: 503, trouble: true }),
-    request({ seq: 6, ...fetch, status: 302 }),
-    request({ seq: 7, ...startup }), request({ seq: 8, ...startup, status: 502, trouble: true }),
+    request(), request({ seq: 4, ...fetch }), request({ seq: 5, ...fetch, status: 503, trouble: true, quiet: false }),
+    request({ seq: 6, ...fetch, status: 302, quiet: false }),
+    request({ seq: 7, ...startup }), request({ seq: 8, ...startup, status: 502, trouble: true, quiet: false }),
+    bgAbort, turnAbort,
   ];
-  const run = (query) => events.filter(compile(query).test).map((e) => e.seq);
-  assert.deepEqual(run(""), [1, 5, 6, 8]);
+  const run = (query, opts) => events.filter(compile(query, opts).test).map((e) => e.seq);
+  assert.deepEqual(run(""), [1, 5, 6, 8, 10]);
+  assert.deepEqual(run("", { showBackground: true }), [1, 4, 5, 6, 7, 8, 9, 10]);
   assert.deepEqual(run("upstream:codex"), [5, 6]);
+  assert.deepEqual(run("upstream:codex", { showBackground: true }), [4, 5, 6]);
   assert.deepEqual(run("upstream:agy"), [8]);
   assert.deepEqual(run("is:catalog"), [4, 5, 6, 7, 8]);
-  assert.deepEqual(run("-is:catalog"), [1]);
+  assert.deepEqual(run("is:background"), [4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(run("-is:catalog"), [1, 10]);
+  assert.deepEqual(run("-is:background"), [1, 10]);
+});
+
+test("model-less request lines fall back to dim upstream while table and detail keep dash", () => {
+  const unnamed = request({ model: "", upstream: "chatgpt" });
+  assert.deepEqual(eventLine(unnamed, new Set(["model"])), [{ text: "chatgpt", tone: "dim" }]);
+  assert.deepEqual(eventLine(request({ model: "", upstream: "" }), new Set(["model"])), [{ text: "-", tone: "dim" }]);
+  assert.deepEqual(
+    CELLS.find((c) => c.key === "model").read(unnamed),
+    { text: "-", tone: "dim", title: "no model named" },
+  );
+  assert.equal(Object.fromEntries(detailFields(unnamed)).model, "-");
+  assert.equal(Object.fromEntries(detailFields(unnamed)).upstream, "chatgpt");
 });
 
 test("the cycle filter walks all, trouble, then each upstream", () => {

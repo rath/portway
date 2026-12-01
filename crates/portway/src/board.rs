@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use http::Method;
 
 use crate::forwarder::{Coding, CompressionIssue, StatsView};
+use crate::logfmt::Level;
 use crate::router::Router;
 use crate::telemetry::{Event, RequestRecord};
 use crate::watch;
@@ -462,40 +463,76 @@ pub fn catalog(method: &Method, path: &str) -> bool {
     method == Method::GET && path.ends_with("/models")
 }
 
-/// Administrative startup checks sent by the Antigravity CLI (`agy`) when they
-/// carry neither a model nor reported token usage.
-fn antigravity_startup(record: &RequestRecord) -> bool {
-    if !record.model.is_empty() || record.usage.is_some() {
-        return false;
+/// Whether `method` and `path` name an inference turn route (chat/completions,
+/// completions, embeddings, messages, responses, or Gemini/Cloud Code
+/// `generateContent`). Kept visible even if a request carried no model.
+fn is_inference_route(method: &Method, path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    if *method == Method::POST
+        && (KNOWN
+            .iter()
+            .any(|(known, tail)| *known == Method::POST && path.ends_with(tail))
+            || path.ends_with("/chat/completions"))
+    {
+        return true;
     }
-    let path = record.path.split('?').next().unwrap_or(&record.path);
-    match record.method {
-        Method::GET => path.ends_with("/v1internal/cascadeNuxes"),
-        Method::POST => matches!(
-            path.rsplit('/').next(),
-            Some(
-                "v1internal:loadCodeAssist"
-                    | "v1internal:fetchUserInfo"
-                    | "v1internal:fetchAdminControls"
-                    | "v1internal:retrieveUserQuotaSummary"
-                    | "v1internal:fetchAvailableModels"
-                    | "v1internal:listExperiments"
-            )
-        ),
-        _ => false,
-    }
+    generate_action(method, path).is_some()
 }
 
-/// Background catalog and client startup lookups shared by both dashboards.
-/// Both count them in every total, hide 2xx completions from the default event
-/// list, and keep failures, redirects and cut responses visible.
+/// Non-turn background requests shared by both dashboards: model catalog
+/// fetches (`GET …/models`) and any request carrying neither a model nor
+/// reported token usage on a non-inference route (such as client startup,
+/// quota, account, analytics, plugin, or ACL calls). Both dashboards count
+/// them in every total, hide 2xx completions from the default event list
+/// unless background events are shown, and keep failures, redirects and cut
+/// responses visible.
 pub fn background_lookup(record: &RequestRecord) -> bool {
-    catalog(&record.method, &record.path) || antigravity_startup(record)
+    catalog(&record.method, &record.path)
+        || (record.model.is_empty()
+            && record.usage.is_none()
+            && !is_inference_route(&record.method, &record.path))
 }
 
 /// Whether a completed request should stay hidden from default event lists.
 pub fn is_quiet(record: &RequestRecord) -> bool {
     record.complete && (200..300).contains(&record.status) && background_lookup(record)
+}
+
+/// Whether a log line is a client-initiated abort (`INFO`,
+/// `reason=client_disconnect`) on a non-inference route — such as a client
+/// abandoning a catalog fetch or background plugin check after a short local
+/// timeout. Still logged, stored in SQLite, and counted in `aborts`, but
+/// hidden from default event lists until background events are shown.
+pub fn background_disconnect_log(level: Level, message: &str) -> bool {
+    if level != Level::Info {
+        return false;
+    }
+    let Some((head, tail)) = message.split_once(" -> ") else {
+        return false;
+    };
+    if !tail
+        .split_whitespace()
+        .any(|word| word == "reason=client_disconnect")
+    {
+        return false;
+    }
+    let mut parts = head.split_whitespace();
+    let (Some(method), Some(path), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let Ok(method) = method.parse::<Method>() else {
+        return false;
+    };
+    !is_inference_route(&method, path)
+}
+
+/// Whether an event stays hidden from default event lists until background
+/// events are toggled on.
+pub fn is_quiet_event(event: &Event) -> bool {
+    match event {
+        Event::Request(record) => is_quiet(record),
+        Event::Log { level, message, .. } => background_disconnect_log(*level, message),
+    }
 }
 
 /// Google Cloud Code (`agy`) and Gemini/Vertex generation custom methods:
@@ -748,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn background_lookups_cover_catalogs_and_antigravity_startup_checks() {
+    fn background_lookups_cover_non_turn_requests_and_keep_inference_and_trouble_visible() {
         let mut record = RequestRecord {
             stamp: "12:00:00".to_string(),
             upstream: "agy".to_string(),
@@ -776,28 +813,98 @@ mod tests {
             usage: None,
             flight: None,
         };
-        assert!(background_lookup(&record));
-        assert!(is_quiet(&record));
+        for (method, path) in [
+            (Method::GET, "/codex/models"),
+            (Method::POST, "/v1internal:fetchAvailableModels?alt=json"),
+            (Method::POST, "/v1internal:writeTrajectoryAcls"),
+            (Method::GET, "/agy/v1internal/cascadeNuxes?alt=json"),
+            (Method::POST, "/backend-api/codex/analytics-events/events"),
+            (Method::GET, "/backend-api/wham/usage"),
+            (Method::GET, "/backend-api/ps/plugins/installed"),
+            (Method::POST, "/backend-api/ps/apps/batch"),
+        ] {
+            record.method = method;
+            record.path = path.into();
+            assert!(background_lookup(&record), "{path}");
+            assert!(is_quiet(&record), "{path}");
+        }
 
-        record.status = 502;
-        assert!(background_lookup(&record));
-        assert!(!is_quiet(&record));
-
+        // Non-2xx or cut background requests stay visible.
+        for (status, complete) in [(302, true), (451, true), (502, false), (200, false)] {
+            record.status = status;
+            record.complete = complete;
+            assert!(background_lookup(&record));
+            assert!(!is_quiet(&record), "status={status} complete={complete}");
+        }
         record.status = 200;
+        record.complete = true;
+
+        // Naming a model or reporting usage promotes any request out of background.
         record.model = "gemini-4-neon-high".into();
         assert!(!background_lookup(&record));
         assert!(!is_quiet(&record));
-
         record.model.clear();
-        record.method = Method::GET;
-        record.path = "/agy/v1internal/cascadeNuxes?alt=json".into();
-        assert!(background_lookup(&record));
-        assert!(is_quiet(&record));
-
-        record.method = Method::POST;
-        record.path = "/v1internal:writeTrajectoryAcls".into();
+        record.usage = Some(crate::usage::Usage::default());
         assert!(!background_lookup(&record));
         assert!(!is_quiet(&record));
+        record.usage = None;
+
+        // Inference routes are never treated as background even without a model.
+        for path in [
+            "/v1/messages",
+            "/anthropic/v1/messages?beta=true",
+            "/v1/chat/completions",
+            "/chat/completions",
+            "/codex/responses",
+            "/v1internal:streamGenerateContent?alt=sse",
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+        ] {
+            record.method = Method::POST;
+            record.path = path.into();
+            assert!(!background_lookup(&record), "{path}");
+            assert!(!is_quiet(&record), "{path}");
+        }
+    }
+
+    #[test]
+    fn background_disconnect_logs_match_only_non_inference_client_aborts() {
+        for message in [
+            "GET /backend-api/ps/plugins/tooling-state/turtle -> upstream=chatgpt reason=client_disconnect phase=response_headers elapsed=0.128s | agent left before the first byte",
+            "GET /models -> 200 | upstream=codex reason=client_disconnect phase=response_body elapsed=4.862s",
+            "GET /models?client_version=1 -> upstream=codex reason=client_disconnect phase=response_headers elapsed=4.999s | agent left before the first byte",
+            "POST /backend-api/codex/analytics-events/events -> upstream=chatgpt reason=client_disconnect phase=response_headers elapsed=0.200s | agent left before the first byte",
+            "POST /v1internal:retrieveUserQuotaSummary -> upstream=agy reason=client_disconnect phase=response_headers elapsed=0.161s | agent left before the first byte",
+        ] {
+            assert!(background_disconnect_log(Level::Info, message), "{message}");
+            assert!(
+                !background_disconnect_log(Level::Warning, message),
+                "{message}"
+            );
+            assert!(
+                !background_disconnect_log(Level::Error, message),
+                "{message}"
+            );
+            assert!(is_quiet_event(&Event::Log {
+                stamp: "12:00:00".into(),
+                level: Level::Info,
+                message: message.into(),
+            }));
+        }
+
+        for visible in [
+            "POST /responses -> 200 | upstream=codex reason=client_disconnect phase=response_body elapsed=12.000s",
+            "POST /v1/messages -> upstream=anthropic reason=client_disconnect phase=response_headers elapsed=1.000s | agent left before the first byte",
+            "POST /chat/completions -> 200 | upstream=kimi reason=client_disconnect phase=response_body elapsed=3.000s",
+            "POST /v1internal:streamGenerateContent -> 200 | upstream=agy reason=client_disconnect phase=response_body elapsed=497.083s",
+            "GET /backend-api/wham/settings/user -> 502 | upstream=chatgpt reason=upstream_disconnect phase=response_headers elapsed=0.925s",
+            "GET /models -> 200 | upstream=codex reason=read_timeout phase=response_body elapsed=30.000s",
+            "reloaded config",
+        ] {
+            assert!(
+                !background_disconnect_log(Level::Info, visible),
+                "{visible}"
+            );
+        }
     }
 
     #[test]

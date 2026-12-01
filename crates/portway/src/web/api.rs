@@ -32,6 +32,7 @@ pub fn event(seq: u64, ts: f64, event: &Event) -> Value {
             "level": level.name(),
             "message": message,
             "trouble": *level >= logfmt::Level::Warning,
+            "quiet": board::background_disconnect_log(*level, message),
         }),
     }
 }
@@ -65,6 +66,7 @@ fn request(seq: u64, ts: f64, record: &RequestRecord) -> Value {
         "route": route,
         "route_known": known,
         "catalog": board::background_lookup(record),
+        "quiet": board::is_quiet(record),
         "status": record.status,
         "dns": record.dns,
         "tcp": record.tcp,
@@ -422,10 +424,23 @@ mod tests {
             ),
         );
         assert_eq!(startup["catalog"], true);
+        assert_eq!(startup["quiet"], true);
         assert_eq!(startup["route_known"], false);
 
-        let turn = event(
+        let analytics = event(
             2,
+            1.5,
+            &sample(
+                Method::POST,
+                "/backend-api/codex/analytics-events/events",
+                "",
+            ),
+        );
+        assert_eq!(analytics["catalog"], true);
+        assert_eq!(analytics["quiet"], true);
+
+        let turn = event(
+            3,
             2.0,
             &sample(
                 Method::POST,
@@ -434,8 +449,31 @@ mod tests {
             ),
         );
         assert_eq!(turn["catalog"], false);
+        assert_eq!(turn["quiet"], false);
         assert_eq!(turn["route_known"], true);
         assert_eq!(turn["route"], "POST ..:streamGenerateContent");
         assert_eq!(turn["path"], "/v1internal:streamGenerateContent");
+
+        let bg_abort = event(
+            4,
+            3.0,
+            &Event::Log {
+                stamp: "12:00:01".into(),
+                level: logfmt::Level::Info,
+                message: "GET /backend-api/ps/plugins/tooling-state/turtle -> upstream=chatgpt reason=client_disconnect phase=response_headers elapsed=0.128s | agent left before the first byte".into(),
+            },
+        );
+        assert_eq!(bg_abort["quiet"], true);
+
+        let turn_abort = event(
+            5,
+            4.0,
+            &Event::Log {
+                stamp: "12:00:02".into(),
+                level: logfmt::Level::Info,
+                message: "POST /responses -> 200 | upstream=codex reason=client_disconnect phase=response_body elapsed=5.000s".into(),
+            },
+        );
+        assert_eq!(turn_abort["quiet"], false);
     }
 }

@@ -317,7 +317,8 @@ cache_read = 0.4
 
 The dashboards list `anthropic` and `codex` as upstreams and each request
 under its model; `portway --report --model claude-opus-5-5` narrows to one.
-A catalog request names no model and shows `-`.
+A request that names no model shows its upstream in dim text in the terminal
+event list and `-` in the detail view and table model column.
 
 Both clients' answers are compressed across the receiver hop, and the
 console shows that saving as `↓ wire` and `↓ saved` for each request (and

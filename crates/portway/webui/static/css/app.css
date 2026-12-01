@@ -120,7 +120,15 @@ button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke
   background: var(--surface); color: var(--text);
   box-shadow: 0 1px 2px color-mix(in srgb, #000 10%, transparent);
 }
-@media (pointer: coarse) { .segmented button { min-height: 34px; } }
+button.toggle {
+  min-height: 28px; padding: 0 10px; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-dim); font-weight: 500;
+}
+button.toggle:hover { color: var(--text); }
+button.toggle[aria-pressed="true"] {
+  background: var(--surface); color: var(--text); border-color: var(--accent);
+}
+@media (pointer: coarse) { .segmented button { min-height: 34px; } button.toggle { min-height: 34px; } }
 
 input[type="search"], input[type="text"], select {
   min-height: 30px;
@@ -595,7 +603,7 @@ dialog.palette { margin-top: 12vh; width: min(560px, calc(100vw - 32px)); }
 }
 
 @media (forced-colors: active) {
-  .row[aria-selected="true"], .palette li[aria-selected="true"], .segmented button[aria-pressed="true"] { outline: 2px solid Highlight; }
+  .row[aria-selected="true"], .palette li[aria-selected="true"], .segmented button[aria-pressed="true"], button.toggle[aria-pressed="true"] { outline: 2px solid Highlight; }
   .pill::before, .swatch, .list-status .follow::before, .list-status .paused::before { forced-color-adjust: none; }
 }
 @media (prefers-contrast: more) {
