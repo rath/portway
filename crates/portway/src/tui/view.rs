@@ -342,11 +342,7 @@ fn flights_dialog(frame: &mut Frame, state: &State, area: Rect) {
     // Two borders and one blank row above and below the content.
     let height = (body + 4).min(tallest as usize) as u16;
     let shown = flights.len().min(height.saturating_sub(5) as usize);
-    let columns = FlightColumns::fit(
-        &flights[..shown],
-        area.width.saturating_sub(2 * FLIGHTS_GUTTER),
-        &state.aliases,
-    );
+    let columns = FlightColumns::fit(&flights[..shown], area.width, &state.aliases);
     let width = columns.width().min(area.width);
     // Placed as though it held `FLIGHTS_SETTLED` rows, so up to there a
     // request arriving or leaving moves the bottom border, not the title and
@@ -384,7 +380,12 @@ fn flights_dialog(frame: &mut Frame, state: &State, area: Rect) {
         )
         .border_style(Style::default().fg(t.accent))
         .style(Style::default().fg(t.text).bg(t.raised))
-        .padding(Padding::uniform(1));
+        .padding(Padding::new(
+            columns.side_padding,
+            columns.side_padding,
+            1,
+            1,
+        ));
     let box_area = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - placed) / 2,
@@ -425,46 +426,22 @@ const FLIGHTS_SETTLED: u16 = 8;
 /// name widens it, as far as the cap and the terminal allow.
 const FLIGHTS_MODEL: (u16, u16) = (16, 28);
 const FLIGHTS_ROUTE: (u16, u16) = (17, 40);
-/// Phase, age and bytes down, which every dialog has after the model.
-const FLIGHTS_CORE: [u16; 3] = [12, 7, 7];
-/// Status, ttfb, idle and retries, for a dialog with room for them.
-const FLIGHTS_ROOMY: [u16; 4] = [4, 7, 7, 5];
 
-/// The dialog's columns: which of them it has room for, and how wide the two
-/// that hold names are.
+/// Column widths and horizontal padding for the in-flight table.
 struct FlightColumns {
     model: u16,
+    down: u16,
+    side_padding: u16,
     roomy: bool,
     route: Option<u16>,
 }
 
 impl FlightColumns {
-    /// The most of the table that fits in `room`, sized to what it holds. The
+    /// The most of the table that fits on screen, sized to what it holds. The
     /// columns are chosen at the narrowest names, so a long one arriving
     /// widens the dialog into the spare room rather than trading a column
     /// for it.
-    fn fit(flights: &[FlightView], room: u16, aliases: &ModelAliases) -> Self {
-        let (model, route) = (FLIGHTS_MODEL.0, Some(FLIGHTS_ROUTE.0));
-        let mut columns = [
-            Self {
-                model,
-                roomy: true,
-                route,
-            },
-            Self {
-                model,
-                roomy: false,
-                route,
-            },
-        ]
-        .into_iter()
-        .find(|columns| columns.width() <= room)
-        // Too narrow for either: a shorter model, and no route.
-        .unwrap_or(Self {
-            model: 10,
-            roomy: false,
-            route: None,
-        });
+    fn fit(flights: &[FlightView], screen_width: u16, aliases: &ModelAliases) -> Self {
         let longest = |text: fn(&FlightView) -> String| {
             flights
                 .iter()
@@ -473,6 +450,31 @@ impl FlightColumns {
                 .unwrap_or(0)
                 .min(u16::MAX as usize) as u16
         };
+        let mut room = screen_width.saturating_sub(2 * FLIGHTS_GUTTER);
+        let mut columns = Self {
+            model: FLIGHTS_MODEL.0,
+            down: 7,
+            side_padding: 1,
+            roomy: true,
+            route: Some(FLIGHTS_ROUTE.0),
+        };
+        if columns.width() > room {
+            columns.roomy = false;
+        }
+        if columns.width() > room {
+            columns.route = None;
+            columns.model = 10;
+        }
+        if columns.width() > room {
+            // At the dashboard minimum, keep the full phase and both timers.
+            // Reclaim unused bytes-column space and margins for the model.
+            columns.model = 5;
+            columns.down = longest(|flight| human(flight.received)).clamp(4, 7);
+            room = screen_width;
+            if columns.width() > room {
+                columns.side_padding = 0;
+            }
+        }
         let mut spare = room.saturating_sub(columns.width());
         let grow = (flights
             .iter()
@@ -495,20 +497,23 @@ impl FlightColumns {
     }
 
     fn widths(&self) -> Vec<u16> {
-        let mut widths = vec![self.model];
-        widths.extend(FLIGHTS_CORE);
+        let mut widths = vec![self.model, 12, 7, self.down];
         if self.roomy {
-            widths.extend(FLIGHTS_ROOMY);
+            widths.extend([4, 7]); // code, ttfb
+        }
+        widths.push(7); // idle
+        if self.roomy {
+            widths.push(5); // retry
         }
         widths.extend(self.route);
         widths
     }
 
     /// Across the whole dialog: the columns, a space between each, and a
-    /// border and a column of padding either side.
+    /// border and padding on either side.
     fn width(&self) -> u16 {
         let widths = self.widths();
-        widths.iter().sum::<u16>() + widths.len() as u16 - 1 + 4
+        widths.iter().sum::<u16>() + widths.len() as u16 - 1 + 2 * (1 + self.side_padding)
     }
 }
 
@@ -527,12 +532,11 @@ fn flights_table(
         number("down"),
     ];
     if roomy {
-        headers.extend([
-            number("code"),
-            number("ttfb"),
-            number("idle"),
-            number("retry"),
-        ]);
+        headers.extend([number("code"), number("ttfb")]);
+    }
+    headers.push(number("idle"));
+    if roomy {
+        headers.push(number("retry"));
     }
     if columns.route.is_some() {
         headers.push(Cell::from("route"));
@@ -567,9 +571,11 @@ fn flights_table(
                         .map(human_time)
                         .unwrap_or_else(|| "-".to_string()),
                 ),
-                number(human_time(flight.idle)),
-                number(flight.retries.to_string()),
             ]);
+        }
+        cells.push(number(human_time(flight.idle)));
+        if roomy {
+            cells.push(number(flight.retries.to_string()));
         }
         if let Some(width) = columns.route {
             cells.push(Cell::from(clipped(&flight_route(flight), width)));
@@ -2553,10 +2559,6 @@ mod tests {
         assert_eq!(title_row(&state), full);
         state.flights = all;
 
-        // A narrow dialog keeps model, phase, age and bytes.
-        assert!(dialog(&screen(140, 44, &state)).contains("POST /v1/messages"));
-        assert!(!dialog(&screen(44, 24, &state)).contains("POST"));
-
         // The backdrop loses emphasis without losing content; the dialog
         // keeps its semantic colors, and closing it restores every cell.
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -2680,10 +2682,28 @@ mod tests {
         state.flights = all[..1].to_vec();
         state.flights[0].model = "claude-haiku-4-5-20251001".to_string();
         state.flights[0].path = "/v1/messages/count_tokens".to_string();
+        state.flights[0].idle = 72.5;
+        state.flights[0].received = 100 * 1024 * 1024;
+        for (width, route, extras) in [
+            (44, false, false),
+            (78, false, false),
+            (79, true, false),
+            (97, true, false),
+            (98, true, true),
+        ] {
+            let out = dialog(&screen(width, 24, &state));
+            let header = out.lines().nth(2).unwrap();
+            assert!(header.contains("idle"), "{out}");
+            assert!(out.contains("1m12.5s"), "{out}");
+            assert!(out.contains("100.0MB"), "{out}");
+            assert_eq!(header.contains("route"), route, "{out}");
+            assert_eq!(out.contains("POST"), route, "{out}");
+            assert_eq!(header.contains("ttfb"), extras, "{out}");
+        }
         let out = dialog(&screen(140, 44, &state));
         assert!(out.contains("claude-haiku-4-5-20251001"), "{out}");
         assert!(out.contains("POST /v1/messages/count_tokens ║"), "{out}");
-        let out = dialog(&screen(80, 24, &state));
+        let out = dialog(&screen(88, 24, &state));
         assert!(out.contains("claude-haiku-4-5-20251001"), "{out}");
         assert!(out.contains("POST /v1/message… ║"), "{out}");
         assert!(!out.contains("POST /v1/messages "), "{out}");

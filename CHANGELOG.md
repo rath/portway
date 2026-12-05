@@ -15,6 +15,8 @@ version may contain breaking changes.
 
 ### Changed
 
+- Keep idle time visible at every supported terminal width in the TUI's
+  in-flight dialog. Show the route when both columns fit.
 - Generalize default event-list background filtering in `board` to hide
   successful 2xx non-turn requests carrying no model or token usage (such as
   Codex `chatgpt_base_url` analytics, quota, and plugin checks and Antigravity

@@ -138,15 +138,16 @@ totals and event filters still cover every model. This also applies to remote
 attach. Press `f` to see all in-flight requests or `u` for per-model usage.
 
 Press `f` for the **in flight** dialog, which refreshes every 250ms, both when
-the dashboard owns the forwarder and when it attaches to a local server: model,
-phase (upload, prefill, stream), elapsed time and received bytes. From about 70
-columns the method and path appear; from about 100, the status, time to first
-byte, idle time and retry count. The dialog is as wide as those columns, not
-the terminal: a long model name or route widens it into the spare room, and one
-that still does not fit ends in `…`. Prefill over 30s is marked `slow prefill`;
-a stream idle for over 60s is marked `stalled`. In an owning dashboard,
-completed requests leave as their event arrives. In an attached viewer,
-completed or cancelled requests leave on the next successful snapshot.
+the dashboard owns the forwarder and when it attaches to a local server.
+Even at the minimum terminal width of 44 columns, it shows the model, phase
+(upload, prefill, stream), elapsed time, received bytes and idle time. At 79
+columns it adds the method and path. At 98 it also shows the status, time to
+first byte and retry count. A long model name or route widens the dialog into
+the spare room, and one that still does not fit ends in `…`. Prefill over 30s
+is marked `slow prefill`. A stream idle for over 60s is marked `stalled`.
+In an owning dashboard, completed requests leave as their event arrives. In an
+attached viewer, completed or cancelled requests leave on the next successful
+snapshot.
 
 The dialog lists requests oldest first, as many as fit in two thirds of the
 terminal's height, and counts the rest in its title. It is placed as though it
