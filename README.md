@@ -46,9 +46,11 @@ turn 1  ─ 258 KiB ─▶  zstd, 59 KiB, X-Dict-Store: 1     ──▶  decode,
 turn 2  ─ 262 KiB ─▶  dcz, 1 KiB, names turn 1 by hash  ──▶  restore from turn 1  ─ 262 KiB ─▶
 ```
 
-- **Base selection.** The sender keeps up to eight confirmed bodies per route
-  and picks the one sharing the longest prefix with the new request. For an
-  append-only conversation, that is the previous turn.
+- **Base selection.** The sender keeps up to eight confirmed bodies per route.
+  Below 2 MiB it picks the base with the longest shared prefix. For larger
+  requests it compares blocks throughout the body and uses a dictionary when
+  at least one third of the request matches. Independent image uploads use
+  ordinary zstd and only seed a dictionary once similar content recurs.
 - **Frame format.** A dictionary-compressed request uses DCZ
   (Dictionary-Compressed Zstandard) from
   [RFC 9842](https://www.rfc-editor.org/rfc/rfc9842.html#section-5): a 40-byte

@@ -46,12 +46,22 @@ uses a checksum-bearing zstd frame. Portway requires that checksum and verifies
 its result. The receiver explicitly strips the first 40 bytes before decoding;
 it does not hand the skippable dictionary header to the zstd frame decoder.
 
-The sender retains at most eight acknowledged bases and 64MiB per route, across
-all credential contexts. Only a base from the same context can be selected. The
-candidate with the longest shared prefix wins. Bases larger than 32MiB, or a
-base-plus-body larger than 128MiB, are not used. A response acknowledging a hash
-other than the sender's actual body disables dictionaries for that route until
-the refusal backoff expires and capabilities are renegotiated.
+The sender retains at most eight acknowledged bases and 64 MiB per route, across
+all credential contexts. Only bases from the same context qualify. Below 2 MiB,
+the sender picks the candidate with the longest shared prefix. At 2 MiB and
+above it compares SHA-256 fingerprints of content-defined blocks throughout the
+request. It picks the base covering the most bytes, provided it covers at least
+one third of the new body. Each block counts only up to the bytes present in
+both bodies. The maximum base is 32 MiB and the base plus body must fit in
+128 MiB. A response acknowledging a different hash disables dictionaries for
+that route until the refusal backoff expires and capabilities are renegotiated.
+
+When a large upload has no suitable base, the sender tries ordinary zstd.
+For eligible bodies it remembers the block fingerprints of the last 32 such
+uploads per route and ignores observations older than ten minutes. A match
+under the same credentials lets the sender request storage with `X-Dict-Store`.
+After the receiver confirms that body, a later upload can use it for DCZ.
+This keeps one-off uploads out of the receiver's dictionary store.
 
 The receiver independently hashes the fully decoded body. It acknowledges only
 compressed bodies explicitly opted into storage that fit both its per-entry and

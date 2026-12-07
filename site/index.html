@@ -307,9 +307,9 @@ wire_api = "responses"</code></pre>
     <li>
       <p><strong>Turn 2 names turn 1 by hash.</strong> It travels as DCZ: a 40-byte header
       carrying the dictionary's SHA-256, then a checksummed zstd frame compressed against it.
-      The sender keeps up to eight confirmed bodies per route and picks the one that shares the
-      longest prefix with the new request. In an append-only conversation, that is the
-      previous turn.</p>
+      The sender keeps up to eight confirmed bodies per route. Below 2 MiB it picks the
+      longest shared prefix. At 2 MiB and above it checks for matching blocks throughout the
+      new body and waits for at least one third to recur before requesting storage.</p>
     </li>
   </ol>
 

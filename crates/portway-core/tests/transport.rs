@@ -37,7 +37,7 @@ async fn origin() -> Origin {
             let sink = sink.clone();
             async move {
                 let (parts, body) = request.into_parts();
-                let body = portway_core::body::collect_raw(body, 2 << 20)
+                let body = portway_core::body::collect_raw(body, 8 << 20)
                     .await
                     .unwrap();
                 let status = if parts.uri.path().ends_with("/400") {
@@ -368,6 +368,93 @@ async fn real_sidecar_restores_dcz_and_does_not_retry_application_errors() {
     for seen in origin.seen.lock().unwrap().iter() {
         assert!(!seen.headers.contains_key("content-encoding"));
         assert!(!seen.headers.contains_key("x-dict-store"));
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn independent_large_uploads_only_seed_a_dictionary_when_content_recurs() {
+    fn image(mut seed: u64) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        (0..2 << 20)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                char::from(ALPHABET[(seed >> 58) as usize])
+            })
+            .collect()
+    }
+    let first = image(1);
+    let second = image(2);
+    let third = image(3);
+    let system = "shared tools and instructions ".repeat(2000);
+    let upload = |question: &str, images: &[&str]| {
+        Bytes::from(serde_json::to_vec(&(system.as_str(), question, images)).unwrap())
+    };
+
+    let origin = origin().await;
+    let next = Router::single(&config(), &origin.url, None).unwrap();
+    let receiver = Receiver::new(ReceiverConfig::default()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(server::serve_receiver(listener, next, receiver.clone()));
+    let sender = Router::single(
+        &ForwarderConfig {
+            level: 3,
+            ..Default::default()
+        },
+        &url,
+        None,
+    )
+    .unwrap();
+    sender.negotiate_all().await;
+
+    // The second caller's first sighting cannot promote the first caller's
+    // fingerprint. Only an acknowledged, matching body can produce a DCZ hit.
+    for (caller, body, stored, hit) in [
+        ("alice", upload("Describe", &[&first]), false, false),
+        ("alice", upload("Describe", &[&second]), false, false),
+        ("bob", upload("Describe", &[&first]), false, false),
+        ("alice", upload("Read the sign", &[&first]), true, false),
+        ("alice", upload("Describe", &[&third]), false, false),
+        (
+            "alice",
+            upload("Find the differences", &[&third, &first]),
+            true,
+            true,
+        ),
+    ] {
+        let before = receiver.snapshot();
+        let (status, restored) = send(
+            &sender,
+            "POST",
+            "/images",
+            &[("authorization", caller)],
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(restored == body, "origin received a different body");
+        let after = receiver.snapshot();
+        for (field, expected) in [("dict_stored", stored), ("dict_hits", hit)] {
+            assert_eq!(
+                after[field].as_u64().unwrap() - before[field].as_u64().unwrap(),
+                u64::from(expected),
+                "{caller} {field}"
+            );
+        }
+        assert_eq!(after["dict_misses"], 0);
+        assert_eq!(
+            after["decoded_requests"].as_u64().unwrap(),
+            before["decoded_requests"].as_u64().unwrap() + 1
+        );
+        if hit {
+            let wire =
+                after["wire_bytes"].as_u64().unwrap() - before["wire_bytes"].as_u64().unwrap();
+            assert!(
+                wire < body.len() as u64 / 2,
+                "the reused image was sent again"
+            );
+        }
     }
     task.abort();
 }

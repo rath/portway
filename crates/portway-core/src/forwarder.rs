@@ -346,8 +346,8 @@ struct Encoded {
     coding: Coding,
     /// The previous body `wire` was compressed against.
     base: Option<dict::Hash>,
-    /// This body's own hash, when the upstream is asked to keep it.
-    hash: Option<dict::Hash>,
+    /// The body metadata to retain if the upstream confirms storage.
+    store: Option<dict::StoreRequest>,
 }
 
 impl Forwarder {
@@ -690,27 +690,27 @@ impl Forwarder {
         scope: &dict::DictionaryScope,
     ) -> std::io::Result<Encoded> {
         if coding == Coding::Zstd && dict {
-            let hash = (body.len() <= dict::MAX_BASE_BYTES).then(|| dict::sha256(body));
-            if let Some(base) = self.ring.pick_scoped(body, scope) {
+            let (base, store) = self.ring.prepare(body, scope);
+            if let Some(base) = base {
                 return Ok(Encoded {
                     wire: dict::compress(body, &base, self.level)?.into(),
                     coding: Coding::Dcz,
                     base: Some(base.hash),
-                    hash,
+                    store,
                 });
             }
             return Ok(Encoded {
                 wire: self.encode(body, coding)?,
                 coding,
                 base: None,
-                hash,
+                store,
             });
         }
         Ok(Encoded {
             wire: self.encode(body, coding)?,
             coding,
             base: None,
-            hash: None,
+            store: None,
         })
     }
 
@@ -973,7 +973,7 @@ impl Forwarder {
         let mut coding = Coding::None;
         let mut wire = body.clone();
         let mut base = None;
-        let mut hash = None;
+        let mut store = None;
         if selected != Coding::None && eligible {
             let negotiated = selected;
             let source = body.clone();
@@ -985,7 +985,7 @@ impl Forwarder {
                         wire,
                         coding: negotiated,
                         base: None,
-                        hash: None,
+                        store: None,
                     })
                 } else {
                     this.encode_turn(&source, negotiated, dict, &encoding_scope)
@@ -994,13 +994,13 @@ impl Forwarder {
             if let Ok(Ok(encoded)) = job.await
                 && encoded.wire.len() < body.len()
             {
-                (wire, coding, base, hash) =
-                    (encoded.wire, encoded.coding, encoded.base, encoded.hash);
+                (wire, coding, base, store) =
+                    (encoded.wire, encoded.coding, encoded.base, encoded.store);
                 headers.insert(
                     http::header::CONTENT_ENCODING,
                     HeaderValue::from_static(coding.name().expect("coding is set")),
                 );
-                if hash.is_some() {
+                if store.is_some() {
                     headers.insert(dict::STORE_HEADER, HeaderValue::from_static("1"));
                 }
             }
@@ -1105,7 +1105,7 @@ impl Forwarder {
                         self.telemetry
                             .warn("415 for dcz: resending zstd, dictionaries OFF");
                         self.dict_off(CompressionIssue::DictionaryRefused);
-                        hash = None;
+                        store = None;
                         headers.remove(dict::STORE_HEADER);
                     }
                 }
@@ -1126,7 +1126,7 @@ impl Forwarder {
                         wire = body.clone();
                         headers.remove(http::header::CONTENT_ENCODING);
                         headers.remove(dict::STORE_HEADER);
-                        hash = None;
+                        store = None;
                     }
                 }
                 sent = self
@@ -1167,7 +1167,7 @@ impl Forwarder {
                 self.stats.retried_identity.fetch_add(1, Ordering::Relaxed);
                 coding = Coding::None;
                 wire = body.clone();
-                hash = None;
+                store = None;
                 headers.remove(http::header::CONTENT_ENCODING);
                 headers.remove(dict::STORE_HEADER);
                 sent = self
@@ -1261,8 +1261,8 @@ impl Forwarder {
         };
         abort.disarm();
 
-        if let Some(hash) = hash {
-            self.note_stored(response.headers(), hash, &body, scope);
+        if let Some(store) = store {
+            self.note_stored(response.headers(), store, &body, scope);
         }
         let uploaded = meter.as_ref().map_or_else(
             || prior_uploaded.saturating_add(wire.len() as u64),
@@ -1437,7 +1437,7 @@ impl Forwarder {
     fn note_stored(
         &self,
         response: &HeaderMap,
-        hash: dict::Hash,
+        store: dict::StoreRequest,
         body: &Bytes,
         scope: dict::DictionaryScope,
     ) {
@@ -1447,8 +1447,8 @@ impl Forwarder {
         else {
             return;
         };
-        if stored.trim().eq_ignore_ascii_case(&dict::hex(&hash)) {
-            self.ring.confirm_scoped(hash, body.clone(), scope);
+        if stored.trim().eq_ignore_ascii_case(&dict::hex(&store.hash)) {
+            self.ring.confirm_store(store, body.clone(), scope);
         } else {
             self.stats
                 .dict_hash_mismatches
@@ -1807,7 +1807,8 @@ mod tests {
         response.insert(dict::STORED_HEADER, HeaderValue::from_static("wrong hash"));
         fwd.apply(&advertised(&["zstd"], true), true);
         for count in 1..=2 {
-            fwd.note_stored(&response, dict::sha256(&body), &body, Default::default());
+            let (_, store) = fwd.ring.prepare(&body, &Default::default());
+            fwd.note_stored(&response, store.unwrap(), &body, Default::default());
             assert_eq!(fwd.view().dict_hash_mismatches, count);
             assert_eq!(fwd.coding(), Coding::Zstd);
             assert_eq!(fwd.view().identity_reason, None);

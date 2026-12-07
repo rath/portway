@@ -7,8 +7,9 @@
 //! the RFC 9842 `dcz` header. Nothing here identifies a user or a session:
 //! the hash is the address. Protocol: `docs/protocol.md`.
 
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
@@ -22,7 +23,7 @@ pub const MISS_HEADER: &str = "x-dict-miss";
 
 /// RFC 9842 section 5: a zstd skippable-frame header announcing 32 bytes.
 pub const DCZ_MAGIC: [u8; 8] = [0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00];
-/// Confirmed bases kept per model. One conversation needs one; the rest cover
+/// Confirmed bases kept per route. One conversation needs one; the rest cover
 /// sub-agents and conversations that interleave.
 pub(crate) const RING_ENTRIES: usize = 8;
 const RING_BYTES: usize = 64 << 20;
@@ -30,6 +31,21 @@ const RING_BYTES: usize = 64 << 20;
 pub const MAX_BASE_BYTES: usize = 32 << 20;
 /// Sender base-plus-body limit and default receiver decoder window limit.
 pub const MAX_WINDOW_BYTES: usize = 128 << 20;
+
+/// A first sighting of a multi-megabyte upload should not evict a useful base.
+const LARGE_BODY_BYTES: usize = 2 << 20;
+const RECENT_FINGERPRINTS: usize = 32;
+const FINGERPRINT_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Require at least a third of the new body's bytes to match one previous body.
+fn minimum_shared_bytes(body_len: usize) -> usize {
+    body_len.div_ceil(3)
+}
+
+fn fits_dictionary_window(body_len: usize) -> bool {
+    let required = minimum_shared_bytes(body_len);
+    required <= MAX_BASE_BYTES && body_len.saturating_add(required) <= MAX_WINDOW_BYTES
+}
 
 pub type Hash = [u8; 32];
 
@@ -51,30 +67,173 @@ pub struct Base {
     pub body: Bytes,
 }
 
-/// Bodies the upstream has confirmed it holds, newest last.
+/// Count bytes by content-defined block. An insertion before an image changes
+/// nearby block boundaries, but the chunker synchronizes again inside the image.
+struct Fingerprint {
+    len: usize,
+    blocks: HashMap<Hash, usize>,
+}
+
+impl Fingerprint {
+    fn new(body: &[u8]) -> Self {
+        let mut blocks = HashMap::new();
+        for chunk in fastcdc::v2020::FastCDC::new(body, 16 << 10, 64 << 10, 256 << 10) {
+            let hash = sha256(&body[chunk.offset..chunk.offset + chunk.length]);
+            *blocks.entry(hash).or_default() += chunk.length;
+        }
+        Self {
+            len: body.len(),
+            blocks,
+        }
+    }
+
+    fn for_matching(body: &[u8]) -> Option<Arc<Self>> {
+        // Smaller bases cannot cover a third of even the smallest large request.
+        (body.len() >= minimum_shared_bytes(LARGE_BODY_BYTES)).then(|| Arc::new(Self::new(body)))
+    }
+
+    fn reuse_score(&self, previous: &Self) -> Option<usize> {
+        let required = minimum_shared_bytes(self.len);
+        if previous.len < required {
+            return None;
+        }
+        // Count repeated blocks only as many times as both bodies contain them.
+        let shared = self
+            .blocks
+            .iter()
+            .filter_map(|(hash, bytes)| previous.blocks.get(hash).map(|other| bytes.min(other)))
+            .sum::<usize>();
+        (shared >= required).then_some(shared)
+    }
+}
+
+/// Carry the precomputed fingerprint through the receiver acknowledgement.
+pub(crate) struct StoreRequest {
+    pub hash: Hash,
+    fingerprint: Option<Arc<Fingerprint>>,
+}
+
+#[derive(Clone)]
+struct Confirmed {
+    scope: DictionaryScope,
+    base: Base,
+    fingerprint: Option<Arc<Fingerprint>>,
+}
+
+struct Observation {
+    scope: DictionaryScope,
+    fingerprint: Arc<Fingerprint>,
+    at: Instant,
+}
+
 #[derive(Default)]
-pub struct Ring(Mutex<VecDeque<(DictionaryScope, Base)>>);
+struct History {
+    confirmed: VecDeque<Confirmed>,
+    // First sightings retain block hashes only. A second similar request can
+    // ask for storage, even while the first is still in flight.
+    recent: VecDeque<Observation>,
+}
+
+/// Bounded, credential-scoped history for a single route.
+#[derive(Default)]
+pub struct Ring(Mutex<History>);
 
 impl Ring {
-    /// The confirmed base sharing the longest prefix with `body`. zstd matches
-    /// on content, not position, so the prefix only ranks the candidates: even
-    /// a base sharing nothing up front is never worse than no dictionary.
+    /// Pick a confirmed base by shared prefix for small bodies, or by shared
+    /// block coverage for large ones. Looking up a base does not seed the history.
     pub fn pick(&self, body: &[u8]) -> Option<Base> {
         self.pick_scoped(body, &DictionaryScope::default())
     }
     pub fn pick_scoped(&self, body: &[u8], scope: &DictionaryScope) -> Option<Base> {
-        let candidates: Vec<Base> = self
+        if !fits_dictionary_window(body.len()) {
+            return None;
+        }
+        let fingerprint = (body.len() >= LARGE_BODY_BYTES).then(|| Fingerprint::new(body));
+        self.select(body, scope, fingerprint.as_ref())
+    }
+
+    fn select(
+        &self,
+        body: &[u8],
+        scope: &DictionaryScope,
+        fingerprint: Option<&Fingerprint>,
+    ) -> Option<Base> {
+        let candidates: Vec<_> = self
             .0
             .lock()
             .expect("ring lock")
+            .confirmed
             .iter()
-            .filter(|(s, _)| s == scope)
-            .map(|(_, b)| b.clone())
+            .filter(|entry| {
+                &entry.scope == scope
+                    && entry.base.body.len().saturating_add(body.len()) <= MAX_WINDOW_BYTES
+            })
+            .cloned()
             .collect();
         candidates
             .into_iter()
-            .filter(|base| base.body.len().saturating_add(body.len()) <= MAX_WINDOW_BYTES)
-            .max_by_key(|base| common_prefix(&base.body, body))
+            .filter_map(|entry| {
+                let score = match fingerprint {
+                    Some(current) => current.reuse_score(entry.fingerprint.as_deref()?)?,
+                    None => common_prefix(&entry.base.body, body),
+                };
+                Some((score, entry.base))
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, base)| base)
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        body: &[u8],
+        scope: &DictionaryScope,
+    ) -> (Option<Base>, Option<StoreRequest>) {
+        if !fits_dictionary_window(body.len()) {
+            return (None, None);
+        }
+        let fingerprint = Fingerprint::for_matching(body);
+        let large = fingerprint
+            .as_ref()
+            .filter(|_| body.len() >= LARGE_BODY_BYTES);
+        let base = self.select(body, scope, large.map(Arc::as_ref));
+        let store = body.len() <= MAX_BASE_BYTES
+            && large.is_none_or(|current| base.is_some() || self.observe(scope, current));
+        (
+            base,
+            store.then(|| StoreRequest {
+                hash: sha256(body),
+                fingerprint,
+            }),
+        )
+    }
+
+    fn observe(&self, scope: &DictionaryScope, current: &Arc<Fingerprint>) -> bool {
+        let previous: Vec<_> = {
+            let mut history = self.0.lock().expect("ring lock");
+            let now = Instant::now();
+            history
+                .recent
+                .retain(|entry| now.duration_since(entry.at) < FINGERPRINT_TTL);
+            let previous = history
+                .recent
+                .iter()
+                .rev()
+                .filter(|entry| &entry.scope == scope)
+                .map(|entry| Arc::clone(&entry.fingerprint))
+                .collect();
+            history.recent.push_back(Observation {
+                scope: scope.clone(),
+                fingerprint: Arc::clone(current),
+                at: now,
+            });
+            if history.recent.len() > RECENT_FINGERPRINTS {
+                history.recent.pop_front();
+            }
+            previous
+        };
+        previous
+            .iter()
+            .any(|candidate| current.reuse_score(candidate).is_some())
     }
 
     pub fn confirm(&self, hash: Hash, body: Bytes) {
@@ -84,11 +243,28 @@ impl Ring {
         if body.len() > MAX_BASE_BYTES {
             return;
         }
-        let mut ring = self.0.lock().expect("ring lock");
-        ring.retain(|(s, base)| s != &scope || base.hash != hash);
-        ring.push_back((scope, Base { hash, body }));
+        let fingerprint = Fingerprint::for_matching(&body);
+        self.confirm_store(StoreRequest { hash, fingerprint }, body, scope);
+    }
+
+    pub(crate) fn confirm_store(&self, store: StoreRequest, body: Bytes, scope: DictionaryScope) {
+        let mut history = self.0.lock().expect("ring lock");
+        let ring = &mut history.confirmed;
+        ring.retain(|entry| entry.scope != scope || entry.base.hash != store.hash);
+        ring.push_back(Confirmed {
+            scope,
+            base: Base {
+                hash: store.hash,
+                body,
+            },
+            fingerprint: store.fingerprint,
+        });
         while ring.len() > RING_ENTRIES
-            || ring.iter().map(|(_, base)| base.body.len()).sum::<usize>() > RING_BYTES
+            || ring
+                .iter()
+                .map(|entry| entry.base.body.len())
+                .sum::<usize>()
+                > RING_BYTES
         {
             ring.pop_front();
         }
@@ -98,22 +274,24 @@ impl Ring {
         self.0
             .lock()
             .expect("ring lock")
-            .retain(|(_, base)| &base.hash != hash);
+            .confirmed
+            .retain(|entry| &entry.base.hash != hash);
     }
 
     pub fn forget_scoped(&self, hash: &Hash, scope: &DictionaryScope) {
         self.0
             .lock()
             .expect("ring lock")
-            .retain(|(s, base)| s != scope || &base.hash != hash);
+            .confirmed
+            .retain(|entry| &entry.scope != scope || &entry.base.hash != hash);
     }
 
     pub fn clear(&self) {
-        self.0.lock().expect("ring lock").clear();
+        *self.0.lock().expect("ring lock") = History::default();
     }
 
     pub fn len(&self) -> usize {
-        self.0.lock().expect("ring lock").len()
+        self.0.lock().expect("ring lock").confirmed.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -269,6 +447,53 @@ mod tests {
         assert_eq!(common_prefix(&a, &b), 9_000);
         assert_eq!(common_prefix(&a, &a[..5_000]), 5_000);
         assert_eq!(common_prefix(b"", &a), 0);
+    }
+
+    #[test]
+    fn large_requests_pick_the_most_shared_content_even_after_a_prefix_edit() {
+        let ring = Ring::default();
+        let related = Bytes::from(noise(LARGE_BODY_BYTES, 1));
+        let mut incoming = b"changed envelope".to_vec();
+        incoming.extend_from_slice(&related);
+        let mut decoy = incoming[..LARGE_BODY_BYTES / 2].to_vec();
+        decoy.extend(noise(LARGE_BODY_BYTES / 2, 2));
+        let expected = sha256(&related);
+        ring.confirm(expected, related);
+        ring.confirm(sha256(&decoy), Bytes::from(decoy));
+        assert_eq!(ring.pick(&incoming).unwrap().hash, expected);
+    }
+
+    #[test]
+    fn a_confirmed_smaller_base_still_works_when_the_next_body_crosses_two_mib() {
+        let ring = Ring::default();
+        let scope = DictionaryScope::default();
+        let image = Bytes::from(noise(LARGE_BODY_BYTES * 3 / 4, 1));
+        let (_, store) = ring.prepare(&image, &scope);
+        let expected = sha256(&image);
+        ring.confirm_store(store.unwrap(), image.clone(), scope.clone());
+        let mut body = noise(LARGE_BODY_BYTES / 2, 2);
+        body.extend_from_slice(&image);
+        let (base, store) = ring.prepare(&body, &scope);
+        assert_eq!(base.unwrap().hash, expected);
+        assert!(store.is_some());
+    }
+
+    #[test]
+    fn recent_fingerprints_expire_and_are_bounded_even_across_scopes() {
+        let ring = Ring::default();
+        let alice = DictionaryScope::new(b"alice");
+        let bob = DictionaryScope::new(b"bob");
+        let fingerprint = Arc::new(Fingerprint::new(b"first upload"));
+        assert!(!ring.observe(&alice, &fingerprint));
+        ring.0.lock().unwrap().recent[0].at -= FINGERPRINT_TTL;
+        assert!(!ring.observe(&alice, &fingerprint));
+        for _ in 0..RECENT_FINGERPRINTS {
+            ring.observe(&bob, &fingerprint);
+        }
+        assert!(!ring.observe(&alice, &fingerprint));
+        assert!(ring.observe(&alice, &fingerprint));
+        ring.clear();
+        assert!(!ring.observe(&alice, &fingerprint));
     }
 
     #[test]

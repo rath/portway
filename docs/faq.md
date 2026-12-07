@@ -55,9 +55,12 @@ sender is CPU-bound. See [compression settings](configuration.md#compression).
 ### Why was my first request sent in full?
 
 A dictionary is a previous request body that the receiver confirmed it stored.
-The first request of a conversation has no such body, so it goes out with plain
-zstd and becomes the dictionary for the next one. The
-[benchmark](../README.md#measured) counts this cost in its session column.
+On a cold route, a request below 2 MiB can seed the dictionary on its first
+upload. At 2 MiB and above, the sender waits for similar content to recur
+before asking the receiver to store it. If a conversation starts with a large
+image, the first two related uploads can use plain zstd and the third can use
+DCZ. Sending a different image with the same short prompt keeps using ordinary
+zstd. See the [dictionary selection rules](protocol.md#dictionary-transport).
 
 ### Why do small requests never build a dictionary?
 
@@ -79,7 +82,8 @@ request warms it up again. See
 Dictionaries are held only in memory, on both sides, by design: stored request
 bodies never reach disk. Restarting either process, one hour without use (the
 receiver's default `dictionary_ttl_seconds`), or eviction under the memory
-budget each require one full request to warm up again.
+budget can require another full upload to establish a base. Large uploads
+follow the same reuse check during warm-up.
 
 ### How much memory do dictionaries use?
 

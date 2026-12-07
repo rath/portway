@@ -15,6 +15,9 @@ version may contain breaking changes.
 
 ### Changed
 
+- Select upload dictionaries by shared content for requests of 2 MiB or more.
+  Independent large uploads use ordinary zstd and seed a receiver dictionary
+  only when enough of the content recurs.
 - Keep idle time visible at every supported terminal width in the TUI's
   in-flight dialog. Show the route when both columns fit.
 - Generalize default event-list background filtering in `board` to hide

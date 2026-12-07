@@ -49,6 +49,8 @@ DEFAULT_BINARIES = [REPO / "target" / "release" / "portway", REPO / "target" / "
 # range are never stored, so they can never become dictionaries.
 MIN_DICT_BYTES = 32 * 1024
 MAX_DICT_BYTES = 32 * 1024 * 1024
+# At this size the sender requires evidence of reuse before asking for storage.
+LARGE_BODY_BYTES = 2 * 1024 * 1024
 
 # Text model. Prose is built from a Zipf-ranked pool of short phrases, and each
 # simulated source file reuses its own small set of identifiers, so bodies
@@ -400,6 +402,7 @@ class Turn:
     body: int
     wire: int
     coding: str
+    stored: bool
 
 
 def run_config(binary: Path, config: Config, receiver: Portway, origin: Origin,
@@ -420,6 +423,7 @@ def run_config(binary: Path, config: Config, receiver: Portway, origin: Origin,
         # A separate credential per configuration keeps dictionary scopes apart.
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer bench-{config.name}"}
         turns: list[Turn] = []
+        stored = receiver.stats()["receiver"]["dict_stored"]
         for index, body in enumerate(bodies, start=1):
             before = sender.stats()["upstreams"]["upstream"]
             status, _, reply = request(sender.port, "POST", CHAT_PATH, body, headers)
@@ -438,23 +442,33 @@ def run_config(binary: Path, config: Config, receiver: Portway, origin: Origin,
                 coding = after["coding"] or "identity"
             else:
                 coding = "identity"
-            turns.append(Turn(delta["body_bytes"], delta["wire_bytes"], coding))
+            new_stored = receiver.stats()["receiver"]["dict_stored"] if config.dictionary else stored
+            turns.append(Turn(delta["body_bytes"], delta["wire_bytes"], coding, new_stored > stored))
+            stored = new_stored
         return turns, sender.stats()["upstreams"]["upstream"]
     finally:
         sender.stop()
 
 
-def check_invariants(config: Config, stats: dict, turns: int) -> list[str]:
+def check_invariants(config: Config, stats: dict, turns: list[Turn]) -> list[str]:
     problems = []
     for key in ("dict_misses", "retried_identity", "upstream_errors", "client_aborts"):
         if stats[key]:
             problems.append(f"{config.name}: {key} = {stats[key]}")
-    encoded = 0 if config.coding is None else turns
+    encoded = 0 if config.coding is None else len(turns)
     if stats["encoded_requests"] != encoded:
         problems.append(f"{config.name}: encoded_requests = {stats['encoded_requests']}, expected {encoded}")
-    hits = turns - 1 if config.dictionary else 0
-    if stats["dict_hits"] != hits:
-        problems.append(f"{config.name}: dict_hits = {stats['dict_hits']}, expected {hits}")
+    if config.dictionary:
+        if turns[0].stored != (turns[0].body < LARGE_BODY_BYTES):
+            problems.append("dcz: unexpected dictionary storage on the first turn")
+        for index, (previous, current) in enumerate(zip(turns, turns[1:]), start=2):
+            # A very large append can dwarf the first context. Once at least
+            # half of a turn is shared, there is ample overlap to seed or reuse.
+            if current.body < LARGE_BODY_BYTES or previous.body * 2 >= current.body:
+                if not current.stored or (previous.stored and current.coding != "dcz"):
+                    problems.append(f"dcz turn {index}: expected dictionary storage and reuse of any confirmed base")
+    elif stats["dict_hits"]:
+        problems.append(f"{config.name}: unexpected dictionary hits: {stats['dict_hits']}")
     return problems
 
 
@@ -484,7 +498,7 @@ def report(binary: Path, version: str, advertised: str, args: argparse.Namespace
         identity = results["identity"][index]
         zstd = results["zstd"][index]
         dcz = results["dcz"][index]
-        note = "  (seed: sent in full, stored as the dictionary)" if index == 0 else ""
+        note = "  (stored as a dictionary)" if dcz.coding == "zstd" and dcz.stored else ""
         print(f"{index + 1:>4}  {body:>11,}  {identity.wire:>11,}  {zstd.wire:>11,}  "
               f"{dcz.wire:>11,}  {dcz.coding}{note}")
     print()
@@ -493,7 +507,7 @@ def report(binary: Path, version: str, advertised: str, args: argparse.Namespace
     body_later = sum(bodies[later])
     body_session = sum(bodies)
     count = len(bodies) - 1
-    print(f"Turns 2-{len(bodies)} are after the seed; the session columns include turn 1.")
+    print(f"Per-turn columns cover turns 2-{len(bodies)}. Session columns include turn 1.")
     print()
     print("| Method | Wire bytes per turn | Saved per turn | Session wire bytes | Saved over session |")
     print("| --- | ---: | ---: | ---: | ---: |")
@@ -505,7 +519,7 @@ def report(binary: Path, version: str, advertised: str, args: argparse.Namespace
               f"{percent(body_later - wire_later, body_later)} | {wire_session:,} | "
               f"{percent(body_session - wire_session, body_session)} |")
     print()
-    print(f"Mean body per turn after the seed: {round(body_later / count):,} bytes. "
+    print(f"Mean body per turn after turn 1: {round(body_later / count):,} bytes. "
           f"Session body total: {body_session:,} bytes.")
     print("receiver  " + ", ".join(
         f"{key} {receiver_stats[key]:,}"
@@ -563,7 +577,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory with logs and databases")
     args = parser.parse_args(argv)
     if args.turns < 2:
-        parser.error("--turns must be at least 2: turn 1 only seeds the dictionary")
+        parser.error("--turns must be at least 2 to compare follow-up requests")
     if args.context_kb * 1024 < MIN_DICT_BYTES:
         parser.error(f"--context-kb must be at least {MIN_DICT_BYTES // 1024}: "
                      "the receiver stores no smaller body as a dictionary")
@@ -608,7 +622,7 @@ def main(argv: list[str]) -> int:
             bodies = iter_turns(args.seed, args.context_kb * 1024, args.turn_kb * 1024, args.turns)
             turns, stats = run_config(binary, config, receiver, origin, bodies, workdir, args.level)
             results[config.name] = turns
-            problems += check_invariants(config, stats, args.turns)
+            problems += check_invariants(config, stats, turns)
         sizes = {name: [turn.body for turn in turns] for name, turns in results.items()}
         if len({tuple(size) for size in sizes.values()}) != 1:
             raise BenchError(1, "configurations were sent different bodies; the payload is not deterministic")

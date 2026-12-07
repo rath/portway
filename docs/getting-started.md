@@ -277,11 +277,12 @@ public origin, for example `https://gateway.example.com`. Client settings remain
 pointed at the local sender. Preserve caller identity through the gateway as
 explained in [authentication and dictionary isolation](authentication.md#receivers-and-dictionary-isolation).
 
-The first eligible compressed request can establish a dictionary; subsequent
-similar requests can reuse it after acknowledgement. With default settings,
-bodies below 32KiB cannot seed receiver dictionaries, so a tiny chat request is
-not a useful DCZ test. See [checking compression](operations.md#check-compression)
-and [receiver settings](configuration.md#receiving).
+With default settings, a request from 32 KiB to under 2 MiB can seed a
+dictionary on its first compressed upload. For a conversation starting at
+2 MiB or more, send three similar requests to see DCZ on a cold route. The
+second asks the receiver to store its body, and the third can reuse it after
+acknowledgement. See [checking compression](operations.md#check-compression)
+and [dictionary selection](protocol.md#dictionary-transport).
 
 The `[receiver]` table only changes receiver settings. It does not select the
 mode: the `receive` positional argument is required. A receiver accepts one

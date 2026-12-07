@@ -475,7 +475,7 @@ h3 {
 }
 .rfc pre b { color: var(--ink); font-weight: 400; }
 .rfc pre i { color: var(--wire); font-style: normal; }
-.rfc .ruler { color: color-mix(in srgb, var(--ink-dim) 70%, transparent); }
+.rfc .ruler { color: color-mix(in srgb, var(--ink-dim) 80%, transparent); }
 .rfc figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--ink-dim); }
 
 /* Fallback ladder. */
