@@ -16,6 +16,15 @@ version may contain breaking changes.
   longest inter-chunk gap. Rates below 3s on those streams carry a `~`.
   Older records with no upstream chunk timing show the rate as unmeasured.
 
+### Changed
+
+- Align TUI request lines in columns under a header row. Each field has a
+  fixed-width cell with right-aligned numbers, and a missing field leaves its
+  cell blank. The header replaces the `ttfb`, `down`, `tok` and `tok/s` labels
+  on every line. The `tokens` column moves to the end of the line and shows
+  input and output counts, the cached share, and cache writes in separate
+  cells. The event pane shows one request line fewer.
+
 ### Fixed
 
 - Restore decode throughput for Codex Responses streams that omit

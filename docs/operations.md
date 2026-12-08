@@ -265,11 +265,22 @@ adds `--config` automatically must omit it for remote attach.
 | `T` | Color theme picker |
 | `?` / `Esc` | Help / close popup |
 
-`--event-columns time,route,tokens,decode` sets columns for one invocation.
+`--event-columns time,route,decode,tokens` sets columns for one invocation.
 The picker keeps the selected column visible and saves changes in `portway.tui`.
 The dashboard adjusts its layout to the terminal width. Ctrl-C, SIGTERM and
 terminal closure restore the terminal. Quitting a viewer leaves the serving
 process alive.
+
+Request lines in the event pane form a table under a header row. Numbers are
+right-aligned in fixed-width cells, and a field a request lacks leaves its cell
+blank. `upload` and `download` each show the decoded size, the size on the
+wire, the saving, and the transfer time. The `model` and `route` columns are as
+wide as the longest name shown under the current filter, up to 28 and 32
+columns; a longer name ends in `…`. `tokens` is the last column: input and
+output counts, the share of the input read from a prompt cache under `cached`,
+and the tokens written to that cache under `written`. A narrow terminal cuts
+lines from the right, so the token counts go first. Log lines keep the full
+width.
 
 The `decode` column divides the reported output tokens (including reasoning)
 by the time from the first to the last nonempty decoded upstream body chunk.

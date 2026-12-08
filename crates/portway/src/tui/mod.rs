@@ -1215,11 +1215,11 @@ mod tests {
             key_press(press(KeyCode::Char('j')), &mut state, &settings);
         }
         assert_eq!(state.picker_at, COLUMNS.len() - 1);
-        assert!(state.columns.contains(Column::Decode), "not toggled yet");
+        assert!(state.columns.contains(Column::Tokens), "not toggled yet");
         assert!(!key_press(press(KeyCode::Char('x')), &mut state, &settings));
         assert_eq!(
             state.columns.names(),
-            "time,status,cut,model,sizes,ttfb,down,tokens"
+            "time,status,cut,model,sizes,ttfb,down,decode"
         );
 
         // `q` closes the picker rather than quitting, and what it changed was

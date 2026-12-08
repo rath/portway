@@ -57,11 +57,12 @@ pub enum Column {
     Ttfb,
     /// Response bytes and how long the body took.
     Down,
-    /// The counts the engine reported for the answer. What the prefix cache
-    /// read rides the prompt count in parentheses.
-    Tokens,
     /// Output tokens per second between the first and last upstream stream chunks.
     Decode,
+    /// The counts the engine reported for the answer, the share of the prompt
+    /// a prefix cache read, and what the turn wrote to that cache. Last, so a
+    /// narrow pane cuts the counts before it cuts the sizes and times.
+    Tokens,
 }
 
 /// Every column, in draw order.
@@ -74,8 +75,8 @@ pub const COLUMNS: [Column; 10] = [
     Column::Sizes,
     Column::Ttfb,
     Column::Down,
-    Column::Tokens,
     Column::Decode,
+    Column::Tokens,
 ];
 
 impl Column {
@@ -89,8 +90,8 @@ impl Column {
             Column::Sizes => "sizes",
             Column::Ttfb => "ttfb",
             Column::Down => "down",
-            Column::Tokens => "tokens",
             Column::Decode => "decode",
+            Column::Tokens => "tokens",
         }
     }
 
@@ -105,13 +106,33 @@ impl Column {
             Column::Sizes => "raw → wire, ratio, upload time",
             Column::Ttfb => "first byte of the answer",
             Column::Down => "decoded → wire, ratio, download time",
-            Column::Tokens => "in (% cached) → out, what the engine counted",
             Column::Decode => "output decode speed (tok/s)",
+            Column::Tokens => "in → out, % cached, cache written",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Column> {
         COLUMNS.into_iter().find(|column| column.name() == name)
+    }
+}
+
+/// How wide the event pane draws the two cells that hold a name rather than a
+/// number. Every other cell has a width of its own; these two are as wide as
+/// the longest name the pane has shown, so the columns after them line up.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct EventWidths {
+    pub model: u16,
+    pub route: u16,
+}
+
+impl EventWidths {
+    /// Wide enough for both: a width only ever grows, so a long name scrolling
+    /// out of the pane does not shift every line back.
+    pub fn grown(self, other: EventWidths) -> EventWidths {
+        EventWidths {
+            model: self.model.max(other.model),
+            route: self.route.max(other.route),
+        }
     }
 }
 
@@ -256,6 +277,9 @@ pub struct State {
     top: u64,
     /// Rows the event pane last had room for; scrolling needs it.
     pub viewport: usize,
+    /// The widest names the event pane has drawn under the current filter,
+    /// kept by the view between frames.
+    pub event_widths: Cell<EventWidths>,
     pub detail: bool,
     pub detail_scroll: Cell<usize>,
     pub detail_scroll_max: Cell<usize>,
@@ -362,6 +386,7 @@ impl State {
             cursor: 0,
             top: 0,
             viewport: 1,
+            event_widths: Cell::new(EventWidths::default()),
             detail: false,
             detail_scroll: Cell::new(0),
             detail_scroll_max: Cell::new(0),
@@ -974,6 +999,8 @@ impl State {
             .collect();
         // The old anchor may not be in the new list at all.
         self.follow = true;
+        // Nor may the names the columns were sized to.
+        self.event_widths.set(EventWidths::default());
         self.detail = false;
     }
 
@@ -1137,7 +1164,7 @@ mod tests {
         assert!(some.contains(Column::Tokens));
         assert!(some.contains(Column::Decode));
         assert!(!some.contains(Column::Status));
-        assert_eq!(some.names(), "time,route,tokens,decode");
+        assert_eq!(some.names(), "time,route,decode,tokens");
         assert_eq!(Columns::parse(&some.names()).unwrap(), some);
 
         let err = Columns::parse("time,uri").unwrap_err();

@@ -17,7 +17,9 @@ use crate::logfmt::{self, Level, human, human_count, human_time, human_tok_rate}
 use crate::spend;
 use crate::telemetry::RequestRecord;
 use crate::tui::chart::TwoToneBars;
-use crate::tui::state::{COLUMNS, Column, Columns, Entry, State, USAGE_REFRESH, mean, percentile};
+use crate::tui::state::{
+    COLUMNS, Column, Columns, Entry, EventWidths, State, USAGE_REFRESH, mean, percentile,
+};
 use crate::tui::theme::{THEMES, Theme};
 
 const HUD_HEIGHT: u16 = 5;
@@ -125,10 +127,12 @@ pub fn panes(area: Rect, models: usize, show_charts: bool) -> Option<Panes> {
     })
 }
 
-/// Rows the event pane can show, which is what a page of scrolling moves by.
+/// Rows the event pane can show, which is what a page of scrolling moves by:
+/// what its border and the column header leave. `EVENTS_MIN` keeps that at
+/// one line or more.
 pub fn events_height(area: Rect, models: usize, show_charts: bool) -> usize {
     panes(area, models, show_charts)
-        .map(|panes| panes.events.height.saturating_sub(2) as usize)
+        .map(|panes| panes.events.height.saturating_sub(3) as usize)
         .unwrap_or(1)
         .max(1)
 }
@@ -1696,62 +1700,205 @@ fn draw_charts(frame: &mut Frame, state: &State, area: Rect, mode: Charts) {
 
 // -------------------------------------------------------------------- events
 
-/// The route reads abbreviated — `POST ../messages` — so the line still
-/// names where the request went without re-spelling the mount and the `/v1/`
-/// trunk every line; anything an agent's turns do not share keeps its full
-/// path. Either way it is dim: the model beside it already says whose turn it
-/// was. The query and the full method/path live in the detail popup — which
-/// is also where `POST /v1/completions` is told apart from its chat sibling,
-/// whose tail the abbreviation happens to match.
-fn route(t: &Theme, record: &RequestRecord) -> Span<'static> {
-    let (shown, _) = board::route(&record.method, &record.path);
-    Span::styled(shown, Style::default().fg(t.dim))
+/// Cell widths of a request line. A number sits right-aligned in a width its
+/// formatter fills at the top of its range, so its units stack; the rare
+/// value past that range widens its own line and no other.
+const TIME_WIDTH: usize = 8;
+const STATUS_WIDTH: usize = 4;
+/// `1023KB`; an upload of 100MB or more is the overflow.
+const SIZE_WIDTH: usize = 6;
+const RATIO_WIDTH: usize = 4;
+/// `999ms`: an upload reaches whole seconds only on a slow link.
+const UPLOAD_WIDTH: usize = 5;
+/// `59.99s`; a minute or more is the overflow.
+const DURATION_WIDTH: usize = 6;
+/// `12.5K`, and the `~` of an estimate beside a rate below that.
+const RATE_WIDTH: usize = 5;
+/// `18.2K`.
+const COUNT_WIDTH: usize = 5;
+const CACHED_WIDTH: usize = 6;
+const WRITTEN_WIDTH: usize = 7;
+
+/// A pair is `raw→wire`: two sizes and the arrow glued between them.
+const PAIR_WIDTH: usize = SIZE_WIDTH + 1 + SIZE_WIDTH;
+const UPLOAD_GROUP: usize = PAIR_WIDTH + 1 + RATIO_WIDTH + 1 + UPLOAD_WIDTH;
+const DOWN_GROUP: usize = PAIR_WIDTH + 1 + RATIO_WIDTH + 1 + DURATION_WIDTH;
+const COUNT_PAIR: usize = COUNT_WIDTH + 1 + COUNT_WIDTH;
+
+/// How wide a name may make its column before it is clipped instead. The
+/// floor is the header's own word.
+const EVENT_MODEL: (u16, u16) = (5, 28);
+const EVENT_ROUTE: (u16, u16) = (5, 32);
+
+/// What a line calls its request: the model the turn named, or the upstream
+/// of a request that named none.
+fn event_model<'a>(aliases: &'a ModelAliases, record: &'a RequestRecord) -> &'a str {
+    if !record.model.is_empty() {
+        display(aliases, &record.model)
+    } else if record.upstream.is_empty() {
+        "-"
+    } else {
+        display(aliases, &record.upstream)
+    }
 }
 
-/// A line built field by field, so a field that is turned off closes the gap
-/// instead of leaving a hole — and so the two one-cell marks can take the
-/// place of a separator rather than adding one.
+/// The widths the two name columns need for these lines, within their bounds.
+fn event_widths<'a>(
+    records: impl Iterator<Item = &'a RequestRecord>,
+    aliases: &ModelAliases,
+) -> EventWidths {
+    let mut widths = EventWidths {
+        model: EVENT_MODEL.0,
+        route: EVENT_ROUTE.0,
+    };
+    let bounded = |text: &str, cap: u16| display_width(text).min(cap as usize) as u16;
+    for record in records {
+        widths.model = widths
+            .model
+            .max(bounded(event_model(aliases, record), EVENT_MODEL.1));
+        let (route, _) = board::route(&record.method, &record.path);
+        widths.route = widths.route.max(bounded(&route, EVENT_ROUTE.1));
+    }
+    widths
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Right,
+}
+
+/// A line built cell by cell, each padded to its column's width so the same
+/// field starts in the same place on every line. A column that is turned off
+/// is not placed at all, which closes its gap; a field one request lacks is
+/// placed blank, which keeps the ones after it where they belong.
+///
+/// Padding is owed rather than written: it reaches the line only when
+/// something is drawn after it, so a line ends at its last value.
 #[derive(Default)]
-struct Fields {
+struct Cells {
     spans: Vec<Span<'static>>,
-    /// Whether a space is due in front of the next field.
-    gap: bool,
-    /// Set by a mark whose neighbour follows it with no space either.
+    /// Blank cells due in front of the next thing drawn.
+    owed: usize,
+    /// Whether a cell has been placed, so the next one is separated from it.
+    placed: bool,
+    /// Set by whatever took the separator's place.
     held: bool,
 }
 
-impl Fields {
-    /// One field, separated from the last by one space.
-    fn word(&mut self, span: Span<'static>) {
-        if self.gap && !std::mem::take(&mut self.held) {
-            self.spans.push(Span::raw(" "));
+impl Cells {
+    fn separate(&mut self) {
+        if self.placed && !std::mem::take(&mut self.held) {
+            self.owed += 1;
         }
-        self.spans.push(span);
-        self.gap = true;
+        self.placed = true;
     }
 
-    /// A field glued to the one in front of it, with the next one spaced as
-    /// usual: the `.` that marks a fresh dial.
-    fn bare(&mut self, span: Span<'static>) {
-        self.spans.push(span);
-        self.gap = true;
-        self.held = false;
+    fn draw(&mut self, spans: impl IntoIterator<Item = Span<'static>>) {
+        if self.owed > 0 {
+            self.spans
+                .push(Span::raw(" ".repeat(std::mem::take(&mut self.owed))));
+        }
+        self.spans.extend(spans);
     }
 
-    /// A one-cell mark glued to both neighbours: the `✂` of a cut relay. It
-    /// takes the place of a separator, which is what keeps a marked line
-    /// exactly as wide as an unmarked one.
-    fn glue(&mut self, span: Span<'static>) {
-        self.spans.push(span);
-        self.gap = true;
+    /// One cell `width` columns wide, a space after the last. Content wider
+    /// than the cell is drawn whole.
+    fn put(&mut self, spans: Vec<Span<'static>>, width: usize, align: Align) {
+        self.separate();
+        let pad = width.saturating_sub(spans.iter().map(Span::width).sum());
+        if spans.is_empty() {
+            self.owed += pad;
+            return;
+        }
+        match align {
+            Align::Left => {
+                self.draw(spans);
+                self.owed = pad;
+            }
+            Align::Right => {
+                self.owed += pad;
+                self.draw(spans);
+            }
+        }
+    }
+
+    fn cell(&mut self, text: impl Into<String>, shade: Color, width: usize, align: Align) {
+        self.put(
+            vec![Span::styled(text.into(), Style::default().fg(shade))],
+            width,
+            align,
+        );
+    }
+
+    /// The cell of a field this request has no value for.
+    fn blank(&mut self, width: usize) {
+        self.put(Vec::new(), width, Align::Left);
+    }
+
+    /// Room left blank straight after the last cell, with no separator of its
+    /// own: the half of a pair that is not there.
+    fn skip(&mut self, width: usize) {
+        self.owed += width;
+    }
+
+    /// A one-cell mark glued to both neighbours: the `→` of a pair.
+    fn glue(&mut self, text: &'static str, shade: Color) {
+        self.draw([Span::styled(text, Style::default().fg(shade))]);
         self.held = true;
     }
+
+    /// The one cell between two fields, which is the separator itself unless
+    /// there is something to say in it: the `✂` of a cut relay. That keeps a
+    /// marked line exactly as wide as an unmarked one.
+    fn mark(&mut self, mark: Option<(&'static str, Color)>) {
+        match mark {
+            Some((text, shade)) => self.glue(text, shade),
+            None => self.owed += 1,
+        }
+        self.placed = true;
+        self.held = true;
+    }
+
+    fn line(self) -> Line<'static> {
+        Line::from(self.spans)
+    }
+}
+
+/// The words over the columns, dim, placed by the same cells the lines are so
+/// each sits over its field. A group of cells has one word: `upload` covers
+/// the pair, its ratio and its time.
+fn events_header(t: &Theme, columns: Columns, widths: EventWidths) -> Line<'static> {
+    let mut line = Cells::default();
+    for column in COLUMNS
+        .into_iter()
+        .filter(|column| columns.contains(*column))
+    {
+        match column {
+            Column::Time => line.cell("time", t.dim, TIME_WIDTH, Align::Left),
+            Column::Status => line.cell("code", t.dim, STATUS_WIDTH, Align::Right),
+            Column::Cut => line.mark(None),
+            Column::Model => line.cell("model", t.dim, widths.model as usize, Align::Left),
+            Column::Route => line.cell("route", t.dim, widths.route as usize + 1, Align::Left),
+            Column::Sizes => line.cell("upload", t.dim, UPLOAD_GROUP, Align::Left),
+            Column::Ttfb => line.cell("ttfb", t.dim, DURATION_WIDTH, Align::Right),
+            Column::Down => line.cell("download", t.dim, DOWN_GROUP, Align::Left),
+            Column::Decode => line.cell("tok/s", t.dim, RATE_WIDTH, Align::Right),
+            Column::Tokens => {
+                line.cell("tokens", t.dim, COUNT_PAIR, Align::Left);
+                line.cell("cached", t.dim, CACHED_WIDTH, Align::Right);
+                line.cell("written", t.dim, WRITTEN_WIDTH, Align::Right);
+            }
+        }
+    }
+    line.line()
 }
 
 fn request_line(
     t: &Theme,
     record: &RequestRecord,
     columns: Columns,
+    widths: EventWidths,
     aliases: &ModelAliases,
 ) -> Line<'static> {
     let status_shade = match record.status {
@@ -1760,170 +1907,169 @@ fn request_line(
         status if status < 500 => t.time,
         _ => t.bad,
     };
-    let mut line = Fields::default();
+    let mut line = Cells::default();
     for column in COLUMNS
         .into_iter()
         .filter(|column| columns.contains(*column))
     {
         match column {
-            Column::Time => line.word(Span::styled(
-                record.stamp.clone(),
-                Style::default().fg(t.dim),
-            )),
-            Column::Status => line.word(Span::styled(
+            Column::Time => line.cell(record.stamp.clone(), t.dim, TIME_WIDTH, Align::Left),
+            Column::Status => line.cell(
                 record.status.to_string(),
-                Style::default().fg(status_shade),
-            )),
+                status_shade,
+                STATUS_WIDTH,
+                Align::Right,
+            ),
             // The relay ended before the upstream body did. Nothing to say
             // about one that finished, which is what the space it takes would
             // have said anyway.
-            Column::Cut => {
-                if !record.complete {
-                    line.glue(Span::styled("✂", Style::default().fg(t.time)));
-                }
-            }
-            Column::Model => {
+            Column::Cut => line.mark((!record.complete).then_some(("✂", t.time))),
+            // Dim when it is the upstream standing in for a model.
+            Column::Model => line.cell(
+                clipped(event_model(aliases, record), widths.model),
                 if record.model.is_empty() {
-                    let label = if record.upstream.is_empty() {
-                        "-"
-                    } else {
-                        display(aliases, &record.upstream)
-                    };
-                    line.word(Span::styled(label.to_string(), Style::default().fg(t.dim)));
+                    t.dim
                 } else {
-                    line.word(Span::styled(
-                        display(aliases, &record.model).to_string(),
-                        Style::default().fg(t.model),
-                    ));
-                }
-            }
+                    t.model
+                },
+                widths.model as usize,
+                Align::Left,
+            ),
+            // The route reads abbreviated — `POST ../messages` — so the line
+            // still names where the request went without re-spelling the
+            // mount and the `/v1/` trunk every line; anything an agent's turns
+            // do not share keeps its full path. Either way it is dim: the
+            // model beside it already says whose turn it was. The query and
+            // the full method/path live in the detail popup — which is also
+            // where `POST /v1/completions` is told apart from its chat
+            // sibling, whose tail the abbreviation happens to match.
             Column::Route => {
-                line.word(route(t, record));
+                let (shown, _) = board::route(&record.method, &record.path);
+                let mut spans = vec![Span::styled(
+                    clipped(&shown, widths.route),
+                    Style::default().fg(t.dim),
+                )];
                 // Every turn rides a pooled connection, so reuse needs no
                 // announcing — a line without the mark is a reused one. A
                 // fresh dial costs latency and says so with the mark alone;
                 // how much it cost is the detail popup's business. `.` because
                 // it is ASCII — one byte, one cell in every terminal, unlike
-                // `●`/`•` (East Asian ambiguous width).
+                // `●`/`•` (East Asian ambiguous width). The column keeps a
+                // cell for it past the longest route.
                 if record.handshake().is_some() {
-                    line.bare(Span::styled(".", Style::default().fg(t.time)));
+                    spans.push(Span::styled(".", Style::default().fg(t.time)));
                 }
+                line.put(spans, widths.route as usize + 1, Align::Left);
             }
             Column::Sizes => {
                 if record.body_len == 0 {
+                    line.blank(UPLOAD_GROUP);
                     continue;
                 }
+                line.cell(human(record.body_len), t.raw, SIZE_WIDTH, Align::Right);
+                line.glue("→", t.dim);
+                line.cell(human(record.wire_len), t.wire, SIZE_WIDTH, Align::Right);
                 // zstd can round up on incompressible input; the ratio never
                 // claims a negative saving.
-                line.word(Span::styled(
-                    human(record.body_len),
-                    Style::default().fg(t.raw),
-                ));
-                line.glue(Span::styled("→", Style::default().fg(t.dim)));
-                line.word(Span::styled(
-                    human(record.wire_len),
-                    Style::default().fg(t.wire),
-                ));
                 if record.coding != Coding::None {
-                    line.word(Span::styled(
+                    line.cell(
                         ratio(record.body_len, record.wire_len),
-                        Style::default().fg(t.good),
-                    ));
+                        t.good,
+                        RATIO_WIDTH,
+                        Align::Right,
+                    );
+                } else {
+                    line.blank(RATIO_WIDTH);
                 }
-                if let Some(upload) = record.upload {
-                    line.word(Span::styled(
-                        human_time(upload),
-                        Style::default().fg(t.time),
-                    ));
+                match record.upload {
+                    Some(upload) => {
+                        line.cell(human_time(upload), t.time, UPLOAD_WIDTH, Align::Right)
+                    }
+                    None => line.blank(UPLOAD_WIDTH),
                 }
             }
-            Column::Ttfb => {
-                line.word(Span::styled("ttfb", Style::default().fg(t.dim)));
-                line.word(Span::styled(
-                    human_time(record.ttfb),
-                    Style::default().fg(t.time),
-                ));
-            }
+            Column::Ttfb => line.cell(
+                human_time(record.ttfb),
+                t.time,
+                DURATION_WIDTH,
+                Align::Right,
+            ),
             Column::Down => {
-                line.word(Span::styled("down", Style::default().fg(t.dim)));
-                line.word(Span::styled(
-                    human(record.received),
-                    Style::default().fg(t.raw),
-                ));
+                line.cell(human(record.received), t.raw, SIZE_WIDTH, Align::Right);
                 // The answer and what it crossed a hop as: the same pair the
                 // upload column shows, spaced the same way. The upstream hop
                 // first, since behind a receiver that is where the download is
                 // saved; the agent leg when only it was coded. An identity
                 // answer keeps the single size it always had.
                 if let Some(wire) = down_wire(record) {
-                    line.glue(Span::styled("→", Style::default().fg(t.dim)));
-                    line.word(Span::styled(human(wire), Style::default().fg(t.wire)));
-                    line.word(Span::styled(
+                    line.glue("→", t.dim);
+                    line.cell(human(wire), t.wire, SIZE_WIDTH, Align::Right);
+                    line.cell(
                         ratio(record.received, wire),
-                        Style::default().fg(t.good),
-                    ));
+                        t.good,
+                        RATIO_WIDTH,
+                        Align::Right,
+                    );
+                } else {
+                    line.skip(1 + SIZE_WIDTH);
+                    line.blank(RATIO_WIDTH);
                 }
-                if let Some(download) = record.download {
-                    line.word(Span::styled(
-                        human_time(download),
-                        Style::default().fg(t.time),
-                    ));
+                match record.download {
+                    Some(download) => {
+                        line.cell(human_time(download), t.time, DURATION_WIDTH, Align::Right)
+                    }
+                    None => line.blank(DURATION_WIDTH),
                 }
             }
-            // Last on the line, so a narrow pane cuts the counts before it
-            // cuts the sizes and times: `in(cached)→out`, the same pair the
-            // compression column reads, with the details the popup has room for
-            // left to the popup.
+            Column::Decode => match board::decode_rate(record) {
+                // An estimate is dim and says so with its `~`.
+                Some(rate) if rate.approx => line.cell(
+                    format!("~{}", human_tok_rate(rate.tok_s)),
+                    t.dim,
+                    RATE_WIDTH,
+                    Align::Right,
+                ),
+                Some(rate) => {
+                    line.cell(human_tok_rate(rate.tok_s), t.good, RATE_WIDTH, Align::Right)
+                }
+                None => line.blank(RATE_WIDTH),
+            },
+            // `in→out`, the same pair the compression columns read, then what
+            // the prefix cache did for the prompt, each under its own word:
+            // the details the popup has room for are left to the popup.
             Column::Tokens => {
                 let Some(usage) = record.usage else {
+                    line.blank(COUNT_PAIR + 1 + CACHED_WIDTH + 1 + WRITTEN_WIDTH);
                     continue;
                 };
-                line.word(Span::styled("tok", Style::default().fg(t.dim)));
-                line.word(Span::styled(
-                    human_count(usage.prompt),
-                    Style::default().fg(t.raw),
-                ));
+                line.cell(human_count(usage.prompt), t.raw, COUNT_WIDTH, Align::Right);
+                line.glue("→", t.dim);
+                line.cell(
+                    human_count(usage.completion),
+                    t.wire,
+                    COUNT_WIDTH,
+                    Align::Right,
+                );
                 // The share of the prompt a prefix cache read instead of
-                // prefilling, glued to the count it is a share of:
-                // 91.2K(99% cached) says at a glance what 91.2K(91.1K cached)
-                // leaves to arithmetic. The popup keeps the exact count. An
-                // engine that reported counts without the breakdown gets none
-                // at all.
-                if let Some(cached) = usage.cached.and_then(|count| share(count, usage.prompt)) {
-                    line.glue(Span::styled(
-                        format!("({cached} cached)"),
-                        Style::default().fg(t.dim),
-                    ));
+                // prefilling: 99% says at a glance what 91.1K of 91.2K leaves
+                // to arithmetic. The popup keeps the exact count. An engine
+                // that reported counts without the breakdown gets none at all.
+                match usage.cached.and_then(|count| share(count, usage.prompt)) {
+                    Some(cached) => line.cell(cached, t.dim, CACHED_WIDTH, Align::Right),
+                    None => line.blank(CACHED_WIDTH),
                 }
                 // Anthropic reports a zero on every turn that wrote nothing;
                 // the popup keeps that zero, the line drops it.
-                if let Some(written) = usage.cache_write.filter(|&n| n > 0) {
-                    line.glue(Span::styled(
-                        format!("({} written)", human_count(written)),
-                        Style::default().fg(t.dim),
-                    ));
+                match usage.cache_write.filter(|&n| n > 0) {
+                    Some(written) => {
+                        line.cell(human_count(written), t.dim, WRITTEN_WIDTH, Align::Right)
+                    }
+                    None => line.blank(WRITTEN_WIDTH),
                 }
-                line.glue(Span::styled("→", Style::default().fg(t.dim)));
-                line.word(Span::styled(
-                    human_count(usage.completion),
-                    Style::default().fg(t.wire),
-                ));
-            }
-            Column::Decode => {
-                let Some(rate) = board::decode_rate(record) else {
-                    continue;
-                };
-                let (label, shade) = if rate.approx {
-                    (format!("~{}", human_tok_rate(rate.tok_s)), t.dim)
-                } else {
-                    (human_tok_rate(rate.tok_s), t.good)
-                };
-                line.word(Span::styled(label, Style::default().fg(shade)));
-                line.word(Span::styled("tok/s", Style::default().fg(t.dim)));
             }
         }
     }
-    Line::from(line.spans)
+    line.line()
 }
 
 fn log_line(t: &Theme, stamp: &str, level: Level, message: &str) -> Line<'static> {
@@ -1951,24 +2097,36 @@ fn log_line(t: &Theme, stamp: &str, level: Level, message: &str) -> Line<'static
 
 fn events(state: &State, width: u16) -> Paragraph<'static> {
     let t = state.theme;
-    let lines: Vec<Line> = state
-        .visible()
-        .into_iter()
-        .map(|(entry, selected)| {
-            let line = match entry {
-                Entry::Request(record) => request_line(t, record, state.columns, &state.aliases),
-                Entry::Log {
-                    stamp,
-                    level,
-                    message,
-                } => log_line(t, stamp, *level, message),
-            };
-            if selected {
-                line.style(t.cursor())
-            } else {
-                line
+    let visible = state.visible();
+    // Sized to the names on screen and never narrower than a frame before, so
+    // lines scrolling past do not shift the columns back and forth.
+    let widths = state.event_widths.get().grown(event_widths(
+        visible.iter().filter_map(|(entry, _)| match entry {
+            Entry::Request(record) => Some(record.as_ref()),
+            Entry::Log { .. } => None,
+        }),
+        &state.aliases,
+    ));
+    state.event_widths.set(widths);
+    let rows = visible.into_iter().map(|(entry, selected)| {
+        let line = match entry {
+            Entry::Request(record) => {
+                request_line(t, record, state.columns, widths, &state.aliases)
             }
-        })
+            Entry::Log {
+                stamp,
+                level,
+                message,
+            } => log_line(t, stamp, *level, message),
+        };
+        if selected {
+            line.style(t.cursor())
+        } else {
+            line
+        }
+    });
+    let lines: Vec<Line> = std::iter::once(events_header(t, state.columns, widths))
+        .chain(rows)
         .collect();
 
     let position = if state.follow {
@@ -2473,7 +2631,7 @@ mod tests {
     }
 
     #[test]
-    fn short_column_picker_keeps_the_selected_decode_toggle_visible() {
+    fn short_column_picker_keeps_the_last_column_toggle_visible() {
         let mut state = State::new();
         press(&mut state, KeyCode::Char('c'));
         for _ in 1..COLUMNS.len() {
@@ -2481,13 +2639,13 @@ mod tests {
         }
         let selected = screen(80, 11, &state);
         assert!(
-            selected.contains("✓ decode") && selected.contains("space/↵ toggle"),
+            selected.contains("✓ tokens") && selected.contains("space/↵ toggle"),
             "{selected}"
         );
         press(&mut state, KeyCode::Char(' '));
-        assert!(!state.columns.contains(Column::Decode));
+        assert!(!state.columns.contains(Column::Tokens));
         let toggled = screen(80, 11, &state);
-        assert!(toggled.contains("· decode"), "{toggled}");
+        assert!(toggled.contains("· tokens"), "{toggled}");
         for _ in 1..COLUMNS.len() {
             press(&mut state, KeyCode::Up);
         }
@@ -2940,6 +3098,32 @@ mod tests {
             .to_string()
     }
 
+    /// A request's line on its own: the name columns sized to it alone.
+    fn request_line(
+        t: &Theme,
+        record: &RequestRecord,
+        columns: Columns,
+        aliases: &ModelAliases,
+    ) -> Line<'static> {
+        let widths = event_widths(std::iter::once(record), aliases);
+        super::request_line(t, record, columns, widths, aliases)
+    }
+
+    /// The decode cell alone and the shade it was drawn in, or nothing for a
+    /// request with no rate to show.
+    fn rate_cell(record: &RequestRecord) -> Option<(String, Option<Color>)> {
+        request_line(
+            &TERMINAL,
+            record,
+            Columns::parse("decode").unwrap(),
+            &ModelAliases::new(),
+        )
+        .spans
+        .iter()
+        .find(|span| !span.content.trim().is_empty())
+        .map(|span| (span.content.to_string(), span.style.fg))
+    }
+
     /// A line's spans glued back together, presentation stripped.
     fn text(line: &Line<'_>) -> String {
         line.spans
@@ -2967,13 +3151,14 @@ mod tests {
     fn the_counts_the_engine_reported_ride_the_line_and_the_popup() {
         let quiet = record("model-zeta", 200);
         assert!(
-            !text(&request_line(
+            text(&request_line(
                 &TERMINAL,
                 &quiet,
                 Columns::ALL,
                 &ModelAliases::new()
             ))
-            .contains("tok")
+            .ends_with(" -87%   18ms"),
+            "a line ends at its last value, with no cell owed after it"
         );
         assert!(
             field_text(&quiet, "tokens") == "not reported",
@@ -2998,14 +3183,14 @@ mod tests {
             Columns::ALL,
             &ModelAliases::new(),
         ));
-        assert!(line.ends_with(" tok 18.2K(99% cached)→891"), "{line}");
+        assert!(line.ends_with("   18ms       18.2K→  891    99%"), "{line}");
         assert_eq!(
             field_text(&counted, "tokens"),
             "18234 in (18200 cached) -> 891 out (742 reasoning)"
         );
 
         // Counts reported without the cache breakdown draw both counts and no
-        // parentheses: there is nothing to put in them.
+        // share: there is nothing to take one of.
         let mut bare = counted.clone();
         bare.usage = Some(Usage {
             prompt: 18_234,
@@ -3024,13 +3209,13 @@ mod tests {
             Columns::ALL,
             &ModelAliases::new(),
         ));
-        assert!(line.ends_with(" tok 18.2K→891"), "{line}");
+        assert!(line.ends_with(" 18.2K→  891"), "{line}");
 
-        // A write is glued on; a reported zero is left to the popup.
+        // A write has the last cell; a reported zero is left to the popup.
         let mut wrote = counted.clone();
         for (written, tail) in [
-            (12_000, " tok 18.2K(99% cached)(12.0K written)→891"),
-            (0, " tok 18.2K(99% cached)→891"),
+            (12_000, " 18.2K→  891    99%   12.0K"),
+            (0, " 18.2K→  891    99%"),
         ] {
             wrote.usage = counted.usage.map(|usage| Usage {
                 cache_write: Some(written),
@@ -3059,8 +3244,8 @@ mod tests {
         assert_eq!(field_text(&counted, "decode"), "not measured");
 
         // A streamed answer lasting at least 500ms shows its decode throughput
-        // on the line (in good + dim) and in the detail popup, and can also be
-        // shown without the wider tokens column.
+        // on the line, in front of the counts, and in the detail popup, and
+        // can also be shown without the wider tokens column.
         let mut streamed = counted.clone();
         streamed.stream_timing = Some(StreamTiming {
             span: 7.5,
@@ -3069,14 +3254,13 @@ mod tests {
         let line = request_line(&TERMINAL, &streamed, Columns::ALL, &ModelAliases::new());
         let plain = text(&line);
         assert!(
-            plain.ends_with(" tok 18.2K(99% cached)→891 119 tok/s"),
+            plain.ends_with("   18ms   119 18.2K→  891    99%"),
             "{plain}"
         );
-        let n = line.spans.len();
-        assert_eq!(line.spans[n - 3].content, "119");
-        assert_eq!(line.spans[n - 3].style.fg, Some(TERMINAL.good));
-        assert_eq!(line.spans[n - 1].content, "tok/s");
-        assert_eq!(line.spans[n - 1].style.fg, Some(TERMINAL.dim));
+        assert_eq!(
+            rate_cell(&streamed),
+            Some(("119".to_string(), Some(TERMINAL.good)))
+        );
         assert_eq!(field_text(&streamed, "decode"), "119 tok/s");
 
         assert_eq!(
@@ -3086,7 +3270,7 @@ mod tests {
                 Columns::parse("time,decode").unwrap(),
                 &ModelAliases::new()
             )),
-            "23:41:02 119 tok/s"
+            "23:41:02   119"
         );
         assert_eq!(
             text(&request_line(
@@ -3095,20 +3279,14 @@ mod tests {
                 Columns::parse("time,tokens").unwrap(),
                 &ModelAliases::new()
             )),
-            "23:41:02 tok 18.2K(99% cached)→891"
+            "23:41:02 18.2K→  891    99%"
         );
 
         // Gemini shows a dim estimate below 3s and a settled rate at 3s or
         // more. Both need enough streaming outside the longest gap.
         let mut buffered = streamed.clone();
         buffered.path = "/v1internal:generateContent".into();
-        let buffered_line = text(&request_line(
-            &TERMINAL,
-            &buffered,
-            Columns::ALL,
-            &ModelAliases::new(),
-        ));
-        assert!(!buffered_line.contains("tok/s"), "{buffered_line}");
+        assert_eq!(rate_cell(&buffered), None);
         assert_eq!(field_text(&buffered, "decode"), "not measured");
 
         let mut gemini = streamed;
@@ -3117,52 +3295,34 @@ mod tests {
             span: 0.9,
             max_gap: 0.4,
         });
-        let too_short = text(&request_line(
-            &TERMINAL,
-            &gemini,
-            Columns::ALL,
-            &ModelAliases::new(),
-        ));
-        assert!(!too_short.contains("tok/s"), "{too_short}");
+        assert_eq!(rate_cell(&gemini), None, "too short a stream");
         assert_eq!(field_text(&gemini, "decode"), "not measured");
 
         gemini.stream_timing = Some(StreamTiming {
             span: 1.5,
             max_gap: 1.45,
         });
-        let single_burst = text(&request_line(
-            &TERMINAL,
-            &gemini,
-            Columns::ALL,
-            &ModelAliases::new(),
-        ));
-        assert!(!single_burst.contains("tok/s"), "{single_burst}");
+        assert_eq!(rate_cell(&gemini), None, "a single burst");
         assert_eq!(field_text(&gemini, "decode"), "not measured");
 
         gemini.stream_timing = Some(StreamTiming {
             span: 1.5,
             max_gap: 0.6,
         });
-        let approx_line = request_line(&TERMINAL, &gemini, Columns::ALL, &ModelAliases::new());
-        let approx_plain = text(&approx_line);
-        assert!(approx_plain.ends_with(" ~594 tok/s"), "{approx_plain}");
-        let an = approx_line.spans.len();
-        assert_eq!(approx_line.spans[an - 3].content, "~594");
-        assert_eq!(approx_line.spans[an - 3].style.fg, Some(TERMINAL.dim));
-        assert_eq!(approx_line.spans[an - 1].content, "tok/s");
-        assert_eq!(approx_line.spans[an - 1].style.fg, Some(TERMINAL.dim));
+        assert_eq!(
+            rate_cell(&gemini),
+            Some(("~594".to_string(), Some(TERMINAL.dim)))
+        );
         assert_eq!(field_text(&gemini, "decode"), "~594 tok/s (short stream)");
 
         gemini.stream_timing = Some(StreamTiming {
             span: 5.0,
             max_gap: 0.6,
         });
-        let long_line = request_line(&TERMINAL, &gemini, Columns::ALL, &ModelAliases::new());
-        let long_plain = text(&long_line);
-        assert!(long_plain.ends_with(" 178 tok/s"), "{long_plain}");
-        let ln = long_line.spans.len();
-        assert_eq!(long_line.spans[ln - 3].content, "178");
-        assert_eq!(long_line.spans[ln - 3].style.fg, Some(TERMINAL.good));
+        assert_eq!(
+            rate_cell(&gemini),
+            Some(("178".to_string(), Some(TERMINAL.good)))
+        );
         assert_eq!(field_text(&gemini, "decode"), "178 tok/s");
     }
 
@@ -3209,9 +3369,10 @@ mod tests {
         assert!(out.contains("DOWNLOAD"), "{out}");
         assert!(out.contains("agent"), "the hop's own stat:\n{out}");
         assert!(out.contains("-90%"), "the hop's saving:\n{out}");
-        // Both surfaces read like the upload side: one glued arrow, no gaps,
-        // and a saving that is a size rather than a repeated pair.
-        assert!(out.contains("down 977KB→98KB -90%"), "{out}");
+        // Both surfaces read like the upload side: one glued arrow, each size
+        // in its own cell, and a saving that is a size rather than a repeated
+        // pair.
+        assert!(out.contains("17.44s  977KB→  98KB -90%"), "{out}");
         assert!(out.contains("agent 98KB (-90%)"), "{out}");
 
         // No agent figure — an identity hop, or a row from before the column —
@@ -3242,7 +3403,7 @@ mod tests {
         state.push(Event::Request(Arc::new(both)));
         state.tick_recorded(&crate::watch::Window::default());
         let out = screen(140, 44, &state);
-        assert_eq!(out.matches("down 977KB→98KB -90%").count(), 2, "{out}");
+        assert_eq!(out.matches("17.44s  977KB→  98KB -90%").count(), 2, "{out}");
 
         let mut view = StatsView {
             down_bytes: 1_000_000,
@@ -3420,9 +3581,15 @@ mod tests {
         // Known routes read as `../<tail>` with the trunk elided; a pooled
         // connection is silent — only a fresh dial's line carries the mark.
         assert!(
-            out.contains("model-alpha POST ../completions 688KB"),
+            out.contains("model-alpha POST ../completions   688KB→ 206KB"),
             "{out}"
         );
+        // One word over each field, where the lines used to repeat it.
+        assert!(
+            out.contains("│time     code model       route                upload"),
+            "{out}"
+        );
+        assert!(!out.contains(" ttfb 17.44s"), "{out}");
         assert!(!out.contains("reused"), "{out}");
         assert!(out.contains("FOLLOW"), "{out}");
         assert!(out.contains("model-alpha"), "{out}");
@@ -3518,7 +3685,7 @@ mod tests {
                     assert_eq!(layout.events.height, height - 6 - table_height);
                     assert_eq!(
                         events_height(area, models, true),
-                        (height - 8 - table_height) as usize
+                        (height - 9 - table_height) as usize
                     );
                 }
             }
@@ -3568,7 +3735,16 @@ mod tests {
             .lines()
             .find(|line| line.contains("POST ../completions."))
             .expect("the fresh dial's line");
-        assert!(line.contains("POST ../completions. 688KB→206KB"), "{line}");
+        assert!(
+            line.contains("POST ../completions.  688KB→ 206KB"),
+            "{line}"
+        );
+        // The mark has a cell of its own, so it moves nothing after it.
+        let pooled = out
+            .lines()
+            .find(|line| line.contains("POST ../completions  "))
+            .expect("a pooled turn's line");
+        assert_eq!(line.find("688KB"), pooled.find("688KB"), "{out}");
         assert!(!line.contains(['●', '•']), "{line}");
         assert!(!line.contains("dial"), "{line}");
 
@@ -4061,9 +4237,119 @@ mod tests {
         assert!(row.contains(" 2 "), "{row}");
     }
 
+    /// Where a word ends on a line, in terminal columns.
+    fn ends_at(line: &str, word: &str) -> usize {
+        let at = line
+            .find(word)
+            .unwrap_or_else(|| panic!("no {word:?} in {line:?}"));
+        display_width(&line[..at + word.len()])
+    }
+
+    /// Every line puts a field in the same columns, under the header's word
+    /// for it, whatever else the request has to show: a field it lacks leaves
+    /// its cell blank instead of pulling the rest of the line left.
+    #[test]
+    fn request_lines_share_their_columns_under_one_header() {
+        let aliases = ModelAliases::new();
+        let mut full = record("model-with-a-longer-name", 200);
+        full.usage = Some(Usage {
+            prompt: 18_234,
+            cached: Some(18_200),
+            completion: 891,
+            reasoning: None,
+            cache_write: Some(12_000),
+            cache_write_5m: None,
+            cache_write_1h: None,
+            cache_write_30m: None,
+            cache_write_12h: None,
+        });
+        full.stream_timing = Some(StreamTiming {
+            span: 7.5,
+            max_gap: 0.1,
+        });
+        // Nothing uploaded, nothing counted, no rate, and a shorter name.
+        let mut sparse = record("m", 200);
+        sparse.body_len = 0;
+        sparse.ttfb = 0.266;
+
+        let widths = event_widths([&full, &sparse].into_iter(), &aliases);
+        assert_eq!(widths.model, 24);
+        let header = text(&events_header(&TERMINAL, Columns::ALL, widths));
+        let line = |record| {
+            text(&super::request_line(
+                &TERMINAL,
+                record,
+                Columns::ALL,
+                widths,
+                &aliases,
+            ))
+        };
+        let (full, sparse) = (line(&full), line(&sparse));
+
+        assert_eq!(
+            full,
+            "23:41:02  200 model-with-a-longer-name POST ../completions   \
+             688KB→ 206KB -70% 310ms 17.44s  0.5KB→ 0.1KB -87%   18ms   119 \
+             18.2K→  891    99%   12.0K"
+        );
+        assert_eq!(
+            sparse,
+            "23:41:02  200 m                        POST ../completions   \
+             \x20                        266ms  0.5KB→ 0.1KB -87%   18ms"
+        );
+        assert_eq!(
+            header,
+            "time     code model                    route                \
+             upload                     ttfb download                  tok/s \
+             tokens      cached written"
+        );
+        // A right-aligned word ends where its numbers do, and the line that
+        // has every field is exactly as wide as the header over it.
+        assert_eq!(ends_at(&header, "ttfb"), ends_at(&full, "17.44s"));
+        assert_eq!(ends_at(&header, "ttfb"), ends_at(&sparse, "266ms"));
+        assert_eq!(ends_at(&header, "tok/s"), ends_at(&full, " 119"));
+        assert_eq!(display_width(&header), display_width(&full));
+        // A left-aligned one starts where its group does.
+        assert_eq!(
+            ends_at(&header, "download") - "download".len(),
+            ends_at(&sparse, " 0.5KB") - " 0.5KB".len()
+        );
+    }
+
+    /// A name past its column's bound is clipped rather than widening every
+    /// line, and a column never narrows while the filter stands.
+    #[test]
+    fn name_columns_are_bounded_and_only_grow() {
+        let aliases = ModelAliases::new();
+        let long = record("a-model-whose-name-runs-well-past-the-bound", 200);
+        let widths = event_widths(std::iter::once(&long), &aliases);
+        assert_eq!(widths.model, EVENT_MODEL.1);
+        let line = text(&super::request_line(
+            &TERMINAL,
+            &long,
+            Columns::parse("model,ttfb").unwrap(),
+            widths,
+            &aliases,
+        ));
+        assert_eq!(line, "a-model-whose-name-runs-wel… 17.44s");
+
+        let mut state = State::new();
+        state.viewport = 1;
+        state.push(Event::Request(Arc::new(long)));
+        screen(140, 44, &state);
+        assert_eq!(state.event_widths.get().model, EVENT_MODEL.1);
+        // The long name has scrolled out of the one-line pane.
+        state.push(Event::Request(Arc::new(record("m", 200))));
+        screen(140, 44, &state);
+        assert_eq!(state.event_widths.get().model, EVENT_MODEL.1);
+        state.set_filter(crate::tui::state::Filter::Trouble);
+        assert_eq!(state.event_widths.get(), EventWidths::default());
+    }
+
     /// A line carries the columns it was given and no others: turning one off
-    /// closes its gap rather than leaving a hole, and the two one-cell marks
-    /// take the place of a separator instead of adding one.
+    /// closes its gap rather than leaving a hole, the cut mark takes the place
+    /// of a separator instead of adding one, and the dial mark has a cell the
+    /// route column keeps for it.
     #[test]
     fn a_request_line_carries_the_columns_it_was_given() {
         let mut record = record("model-zeta", 200);
@@ -4085,7 +4371,7 @@ mod tests {
                 Columns::parse("time,tokens").unwrap(),
                 &ModelAliases::new()
             )),
-            "23:41:02 tok 18.2K(99% cached)→891"
+            "23:41:02 18.2K→  891    99%"
         );
 
         let narrowed = Columns::parse("status,cut,route").unwrap();
@@ -4096,7 +4382,7 @@ mod tests {
                 narrowed,
                 &ModelAliases::new()
             )),
-            "200 POST ../completions"
+            " 200 POST ../completions"
         );
         record.complete = false;
         assert_eq!(
@@ -4106,7 +4392,7 @@ mod tests {
                 narrowed,
                 &ModelAliases::new()
             )),
-            "200✂POST ../completions",
+            " 200✂POST ../completions",
             "the mark is one cell, so a cut line is no wider than a whole one"
         );
 
@@ -4123,7 +4409,7 @@ mod tests {
                 narrowed,
                 &ModelAliases::new()
             )),
-            "200 POST ../completions."
+            " 200 POST ../completions."
         );
 
         // Everything off is a request too, and an empty line answers it.
