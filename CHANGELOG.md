@@ -16,6 +16,11 @@ version may contain breaking changes.
   longest inter-chunk gap. Rates below 3s on those streams carry a `~`.
   Older records with no upstream chunk timing show the rate as unmeasured.
 
+### Fixed
+
+- Update `pin-project-lite` to 0.2.19 in locked builds. This release fixes
+  pinning checks in the macro and clears Cargo's warning about version 0.2.17.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
