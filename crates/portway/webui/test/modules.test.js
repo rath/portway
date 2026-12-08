@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { ALL_COLUMNS, detailFields, eventLine, lineText, parseColumns } from "../static/js/eventline.js";
+import { ALL_COLUMNS, decodeRate, detailFields, eventLine, lineText, parseColumns } from "../static/js/eventline.js";
 import { CELLS, HAND_MAX, PATH_FLOOR, Widths, cellsOf, handWidth, parseHand, rowCells, shown, template } from "../static/js/eventtable.js";
 import { compile, inUse, modeAccepts, nextMode, tokenize } from "../static/js/filter.js";
 import { EventStore } from "../static/js/ring.js";
@@ -35,7 +35,33 @@ const every = new Set(ALL_COLUMNS);
 test("a request line reads like the terminal's", () => {
   assert.equal(
     lineText(eventLine(request(), every)),
-    "12:34:56 200 model-alpha POST ../completions 461KB→111KB -76% 12ms ttfb 840ms down 2KB→0.9KB -56% 1.50s tok 91.2K(99% cached)→891",
+    "12:34:56 200 model-alpha POST ../completions 461KB→111KB -76% 12ms ttfb 840ms down 2KB→0.9KB -56% 1.50s tok 91.2K(99% cached)→891 594 tok/s",
+  );
+  assert.deepEqual(
+    eventLine(request(), new Set(["decode"])),
+    [{ text: "594", tone: "good" }, { text: " ", tone: null }, { text: "tok/s", tone: "dim" }],
+  );
+  assert.equal(decodeRate(request({ download: 0.49 })), null);
+  assert.deepEqual(decodeRate(request({ download: 0.5 })), { rate: 891 / 0.5, approx: false });
+  assert.equal(decodeRate(request({ complete: false })), null);
+  assert.equal(decodeRate(request({ usage: { prompt: 100, completion: 1 } })), null);
+  assert.equal(decodeRate(request({ path: "/v1internal:generateContent", download: 10 })), null);
+  assert.equal(decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 0.99, max_gap: 0.3 })), null);
+  assert.equal(decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 1.5, max_gap: 1.45 })), null);
+  assert.equal(decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 1.5, max_gap: null })), null);
+  const shortGemini = request({ path: "/v1internal:streamGenerateContent", download: 1.5, max_gap: 0.6 });
+  assert.deepEqual(decodeRate(shortGemini), { rate: 891 / 1.5, approx: true });
+  assert.deepEqual(
+    eventLine(shortGemini, new Set(["decode"])),
+    [{ text: "~594", tone: "dim" }, { text: " ", tone: null }, { text: "tok/s", tone: "dim" }],
+  );
+  assert.equal(Object.fromEntries(detailFields(shortGemini)).decode, "~594 tok/s (short stream)");
+  const approxCell = CELLS.find((c) => c.key === "decode").read(shortGemini);
+  assert.equal(approxCell.text, "~594");
+  assert.equal(approxCell.tone, "dim");
+  assert.deepEqual(
+    decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 3.0, max_gap: null })),
+    { rate: 891 / 3.0, approx: false },
   );
 });
 
@@ -83,6 +109,8 @@ test("the detail popup's fields are the terminal's", () => {
   assert.equal(fields.connection, "reused from the pool");
   assert.equal(fields.upload, "461KB -> 111KB (zstd, -76%)");
   assert.equal(fields.tokens, "91234 in (91100 cached) -> 891 out");
+  assert.equal(fields.decode, "594 tok/s");
+  assert.equal(Object.fromEntries(detailFields(request({ download: 0.05 }))).decode, "not measured");
   assert.equal(fields["longest gap"], "400ms");
   assert.equal(Object.fromEntries(detailFields(request({ max_gap: null })))["longest gap"], "not measured");
   assert.equal(fields.ended, "upstream body finished");
@@ -104,6 +132,8 @@ test("the table spells the route out, one cell per field", () => {
   assert.equal(row.cached.text, "99%");
   assert.equal(row.cached.title, "91100 cached");
   assert.equal(row.completion.text, "891");
+  assert.equal(row.decode.text, "594");
+  assert.ok(row.decode.numeric);
   assert.ok(row.ttfb.numeric && !row.path.numeric);
   const blank = rowCells(request({ body_len: 0, wire_len: 0, coding: null, usage: null }), cells);
   assert.equal(blank.length, cells.length, "a blank cell still holds its place");
@@ -166,6 +196,7 @@ test("the column picker names the cells each column holds, from the table", () =
   assert.deepEqual(cellsOf("down").map((cell) => cell.label), ["down", "↓ wire", "↓ saved", "to agent", "↓ time", "↓ gap"]);
   assert.deepEqual(cellsOf("model").map((cell) => cell.label), ["model", "upstream"]);
   assert.deepEqual(cellsOf("ttfb").map((cell) => cell.label), ["ttfb"]);
+  assert.deepEqual(cellsOf("decode").map((cell) => cell.label), ["tok/s"]);
 });
 
 test("column lists are validated", () => {
@@ -191,6 +222,9 @@ test("search terms, phrases and negation", () => {
   assert.deepEqual(run("gap:<1s"), [1]);
   assert.deepEqual(compile("gap:soon").errors.length, 1);
   assert.deepEqual(run("tok:>90K"), [1, 3]);
+  assert.deepEqual(run("decode:>500"), [1, 3]);
+  assert.deepEqual(run("decode:<500"), []);
+  assert.deepEqual(compile("decode:fast").errors.length, 1);
   assert.deepEqual(run("completions"), [1, 3]);
   assert.deepEqual(compile("status:abc").errors.length, 1);
   assert.deepEqual(compile("status:").errors.length, 1);

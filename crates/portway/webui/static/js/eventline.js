@@ -3,7 +3,16 @@
 // view turns into spans. Pure, so the line can be tested without a page.
 
 import { displayModel } from "./modelnames.js";
-import { human, humanCount, humanTime, label, ratio, share, writeTokens } from "./format.js";
+import { human, humanCount, humanTime, humanTokRate, label, ratio, share, writeTokens } from "./format.js";
+
+/** Shortest download span that yields a meaningful streaming decode rate (`board::MIN_DECODE_SECS`). */
+export const MIN_DECODE_SECS = 0.5;
+/** Shortest download span for a settled Gemini `:streamGenerateContent` rate (`board::MIN_GEMINI_DECODE_SECS`). */
+export const MIN_GEMINI_DECODE_SECS = 3.0;
+/** Shortest download span for an approximate Gemini `:streamGenerateContent` rate (`board::MIN_GEMINI_APPROX_DECODE_SECS`). */
+export const MIN_GEMINI_APPROX_DECODE_SECS = 1.0;
+/** Minimum active streaming span (`download - max_gap`) for the approximate Gemini tier (`board::MIN_ACTIVE_STREAM_SECS`). */
+export const MIN_ACTIVE_STREAM_SECS = 0.2;
 
 /**
  * Every field a request line can carry, in draw order (tui::state::COLUMNS).
@@ -19,6 +28,7 @@ export const COLUMNS = [
   { name: "ttfb", note: "first byte of the answer" },
   { name: "down", note: "response bytes decoded and on the upstream hop, saved, what the agent got, ↓ time, ↓ gap" },
   { name: "tokens", note: "in, the share of it cached, and out, as the engine counted" },
+  { name: "decode", note: "output decode speed (tok/s)" },
 ];
 
 export const ALL_COLUMNS = COLUMNS.map((column) => column.name);
@@ -43,6 +53,36 @@ export function downWire(event) {
   if (event.upstream_encoding !== "identity" && event.received_wire > 0) return event.received_wire;
   if (event.received_agent > 0 && event.received_agent !== event.received) return event.received_agent;
   return null;
+}
+
+/** Gemini/Cloud Code custom generation action (`board::generate_action`). */
+function generateAction(method, path) {
+  if (method !== "POST" || typeof path !== "string") return null;
+  const clean = path.split("?")[0];
+  const match = /(?:^|\/)(?:v1internal|models\/[^/]+):(generateContent|streamGenerateContent)$/.exec(clean);
+  return match ? match[1] : null;
+}
+
+/** Output decode throughput (`{ rate, approx }`), or null (`board::decode_rate`). */
+export function decodeRate(event) {
+  if (!event.complete) return null;
+  const completion = event.usage?.completion;
+  if (typeof completion !== "number" || completion < 2) return null;
+  const download = event.download;
+  if (typeof download !== "number" || !Number.isFinite(download) || download < MIN_DECODE_SECS) return null;
+  const action = generateAction(event.method, event.path);
+  let approx = false;
+  if (action === "generateContent") return null;
+  if (action === "streamGenerateContent" && download < MIN_GEMINI_DECODE_SECS) {
+    if (download < MIN_GEMINI_APPROX_DECODE_SECS) return null;
+    const gap = event.max_gap;
+    if (typeof gap !== "number" || !Number.isFinite(gap) || gap < 0 || download - gap < MIN_ACTIVE_STREAM_SECS) {
+      return null;
+    }
+    approx = true;
+  }
+  const rate = completion / download;
+  return Number.isFinite(rate) ? { rate, approx } : null;
 }
 
 /** The tone a status code is drawn in. */
@@ -149,6 +189,13 @@ export function requestLine(event, columns) {
         line.word(humanCount(usage.completion), "wire");
         break;
       }
+      case "decode": {
+        const decode = decodeRate(event);
+        if (decode == null) break;
+        line.word(decode.approx ? `~${humanTokRate(decode.rate)}` : humanTokRate(decode.rate), decode.approx ? "dim" : "good");
+        line.word("tok/s", "dim");
+        break;
+      }
     }
   }
   return line.segments;
@@ -179,6 +226,7 @@ export function detailFields(event) {
     ? ` -> ${human(event.received_agent)} sent to the agent (${ratio(event.received, event.received_agent)})`
     : "";
   const usage = event.usage;
+  const decode = decodeRate(event);
   return [
     ["when", event.stamp],
     ["upstream", event.upstream],
@@ -197,6 +245,9 @@ export function detailFields(event) {
     ["tokens", usage
       ? `${usage.prompt} in${usage.cached != null ? ` (${usage.cached} cached)` : ""} -> ${usage.completion} out${usage.reasoning != null ? ` (${usage.reasoning} reasoning)` : ""}`
       : "not reported"],
+    ["decode", decode == null
+      ? "not measured"
+      : `${decode.approx ? "~" : ""}${humanTokRate(decode.rate)} tok/s${decode.approx ? " (short stream)" : ""}`],
     ["cache writes", writeTokens(usage)],
     ["ended", event.complete
       ? "upstream body finished"

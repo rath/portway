@@ -4,8 +4,8 @@
 // it can be tested without a page.
 
 import { displayModel } from "./modelnames.js";
-import { statusTone } from "./eventline.js";
-import { human, humanCount, humanTime, ratio, share } from "./format.js";
+import { decodeRate, statusTone } from "./eventline.js";
+import { fixedEven, human, humanCount, humanTime, humanTokRate, ratio, share } from "./format.js";
 
 const optional = (value) => (value == null ? "not measured" : humanTime(value));
 
@@ -126,6 +126,20 @@ export const CELLS = [
       tone: null,
       title: e.usage.reasoning != null ? `${e.usage.completion} (${e.usage.reasoning} reasoning)` : String(e.usage.completion),
     } : null),
+  },
+  {
+    key: "decode", column: "decode", label: "tok/s", numeric: true, note: "output decode speed (completion tokens / download time; ~ on short Gemini streams)",
+    read: (e) => {
+      const decode = decodeRate(e);
+      if (decode == null) return null;
+      const prefix = decode.approx ? "~" : "";
+      const note = decode.approx ? "; short stream, first chunk buffered in ttfb" : "";
+      return {
+        text: `${prefix}${humanTokRate(decode.rate)}`,
+        tone: decode.approx ? "dim" : null,
+        title: `${e.usage.completion} out / ${humanTime(e.download)} (${prefix}${fixedEven(decode.rate, 1)} tok/s${note})`,
+      };
+    },
   },
 ];
 

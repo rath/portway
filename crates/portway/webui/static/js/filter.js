@@ -15,10 +15,10 @@
 //                  unless toggled on (board::background_lookup)
 //   is:background  all background requests and background client_disconnect logs
 //                  (board::is_quiet / board::background_disconnect_log)
-//   ttfb:>2s  gap:>20s  size:>1MB  down:>10KB  tok:>50K   compare a number
+//   ttfb:>2s  gap:>20s  size:>1MB  down:>10KB  tok:>50K  decode:>100   compare a number
 
 import { displayModel, aliasRevision } from "./modelnames.js";
-import { lineText, requestLine, logLine, ALL_COLUMNS } from "./eventline.js";
+import { decodeRate, lineText, requestLine, logLine, ALL_COLUMNS } from "./eventline.js";
 
 const EVERY_COLUMN = new Set(ALL_COLUMNS);
 const LEVELS = { INFO: 0, WARNING: 1, ERROR: 2 };
@@ -163,6 +163,15 @@ function term({ text, phrase }) {
         if (limit === null) return `tok: wants a count like >50K, not "${raw}"`;
         return request((event) => event.usage != null &&
           compare(op === "=" ? ">=" : op, event.usage.prompt + event.usage.completion, limit));
+      }
+      case "decode": {
+        const [op, value] = comparison(raw);
+        const limit = count(value);
+        if (limit === null) return `decode: wants a rate like >100 or <50, not "${raw}"`;
+        return request((event) => {
+          const decode = decodeRate(event);
+          return decode != null && compare(op === "=" ? ">=" : op, decode.rate, limit);
+        });
       }
       default:
         break;
