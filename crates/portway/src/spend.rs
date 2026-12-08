@@ -1027,6 +1027,7 @@ mod tests {
             agent_encoding: None,
             download: None,
             max_gap: None,
+            stream_timing: None,
             complete: true,
             usage,
             flight: None,
@@ -1469,7 +1470,10 @@ mod tests {
         assert!((legacy.cost().unwrap() - 0.015268).abs() < 1e-12);
         // Simulate a v6 database: readers do not migrate it and old rows stay unknown.
         let connection = rusqlite::Connection::open(&db).unwrap();
-        for column in WRITE_COLUMNS {
+        for column in WRITE_COLUMNS
+            .into_iter()
+            .chain(["stream_span_ms", "stream_max_gap_ms"])
+        {
             connection
                 .execute(&format!("ALTER TABLE requests DROP COLUMN {column}"), [])
                 .unwrap();

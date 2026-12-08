@@ -234,6 +234,7 @@ mod tests {
             agent_encoding: agent.map(str::to_owned),
             download: None,
             max_gap: None,
+            stream_timing: None,
             complete: true,
             usage: None,
             flight: None,

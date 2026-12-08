@@ -4,7 +4,7 @@
 // it can be tested without a page.
 
 import { displayModel } from "./modelnames.js";
-import { decodeRate, statusTone } from "./eventline.js";
+import { statusTone } from "./eventline.js";
 import { fixedEven, human, humanCount, humanTime, humanTokRate, ratio, share } from "./format.js";
 
 const optional = (value) => (value == null ? "not measured" : humanTime(value));
@@ -128,16 +128,16 @@ export const CELLS = [
     } : null),
   },
   {
-    key: "decode", column: "decode", label: "tok/s", numeric: true, note: "output decode speed (completion tokens / download time; ~ on short Gemini streams)",
+    key: "decode", column: "decode", label: "tok/s", numeric: true, note: "output tokens per second from the first to the last upstream body chunk (~ on short Gemini streams)",
     read: (e) => {
-      const decode = decodeRate(e);
+      const decode = e.decode;
       if (decode == null) return null;
       const prefix = decode.approx ? "~" : "";
-      const note = decode.approx ? "; short stream, first chunk buffered in ttfb" : "";
+      const note = decode.approx ? " · short stream, output may have been buffered before the first body chunk" : "";
       return {
         text: `${prefix}${humanTokRate(decode.rate)}`,
         tone: decode.approx ? "dim" : null,
-        title: `${e.usage.completion} out / ${humanTime(e.download)} (${prefix}${fixedEven(decode.rate, 1)} tok/s${note})`,
+        title: `${e.usage.completion} out / ${humanTime(e.stream_timing.span)} (${prefix}${fixedEven(decode.rate, 1)} tok/s${note})`,
       };
     },
   },

@@ -17,7 +17,7 @@ use crate::body::{Decoder, Encoder};
 use crate::clock::PhaseClock;
 use crate::forwarder::{Coding, InFlight, Stats};
 use crate::pool::Lease;
-use crate::telemetry::{Event, RequestRecord, Telemetry};
+use crate::telemetry::{Event, RequestRecord, StreamTiming, Telemetry};
 use crate::time;
 use crate::usage::{self, Usage};
 
@@ -42,6 +42,47 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(600);
 const GRACE: Duration = Duration::from_secs(2);
 /// Decoded bytes: a trailing `data: [DONE]` or usage chunk, not a generation.
 const GRACE_BYTES: u64 = 1 << 10;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamFormat {
+    Other,
+    Streaming,
+    /// Gemini's default streaming representation is a JSON array. Check the
+    /// first non-whitespace byte so a buffered JSON object never qualifies.
+    CheckGeminiArray,
+}
+
+impl StreamFormat {
+    fn from_response(method: &Method, path: &str, status: u16, headers: &HeaderMap) -> Self {
+        if *method != Method::POST || !(200..300).contains(&status) {
+            return Self::Other;
+        }
+        let action = crate::router::generate_action(method, path);
+        if action == Some("generateContent") {
+            return Self::Other;
+        }
+        let media_type = headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .unwrap_or("")
+            .trim();
+        if [
+            "text/event-stream",
+            "application/x-ndjson",
+            "application/ndjson",
+        ]
+        .iter()
+        .any(|kind| media_type.eq_ignore_ascii_case(kind))
+        {
+            Self::Streaming
+        } else if action == Some("streamGenerateContent") {
+            Self::CheckGeminiArray
+        } else {
+            Self::Other
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum EndReason {
@@ -116,15 +157,16 @@ pub struct RequestLog {
     received: u64,
     received_wire: u64,
     agent_bytes: u64,
-    first_byte: Option<Instant>,
+    first_chunk: Option<Instant>,
     /// When the relay ended for the agent, so a post-disconnect grace drain
     /// does not inflate download or elapsed durations.
     ended_at: Option<Instant>,
-    /// When the agent was last handed a chunk; `None` before the first one
-    /// and once the relay is over for the agent.
+    /// Delivery timing frozen at disconnect or EOF, including the final silence.
+    delivery: Option<StreamTiming>,
+    /// Last decoded upstream chunk, including any read during a grace drain.
     last_chunk: Option<Instant>,
-    /// The longest wait for the next chunk so far (see `RequestRecord`).
-    max_gap: Option<Duration>,
+    max_chunk_gap: Duration,
+    format: StreamFormat,
     /// False until the upstream body ends on its own: an abort, an upstream
     /// error or a read timeout leaves it false.
     complete: bool,
@@ -177,10 +219,12 @@ impl RequestLog {
             received: 0,
             received_wire: 0,
             agent_bytes: 0,
-            first_byte: None,
+            first_chunk: None,
             ended_at: None,
+            delivery: None,
             last_chunk: None,
-            max_gap: None,
+            max_chunk_gap: Duration::ZERO,
+            format: StreamFormat::Other,
             complete: false,
             usage: None,
             stats,
@@ -211,20 +255,16 @@ impl RequestLog {
             received_agent: self.agent_bytes,
             upstream_encoding: self.upstream_encoding.clone(),
             agent_encoding: self.agent_coding.map(str::to_owned),
-            download: self.first_byte.map(|at| {
-                self.ended_at
-                    .unwrap_or_else(Instant::now)
-                    .saturating_duration_since(at)
-                    .as_secs_f64()
-            }),
-            // A gap still open here belongs to a log that ended outside the
-            // relay; it lasted until now.
-            max_gap: self
-                .max_gap
-                .into_iter()
-                .chain(self.last_chunk.map(|last| last.elapsed()))
-                .max()
-                .map(|gap| gap.as_secs_f64()),
+            download: self.delivery.map(|timing| timing.span),
+            max_gap: self.delivery.map(|timing| timing.max_gap),
+            stream_timing: if self.format == StreamFormat::Streaming
+                && self.complete
+                && self.usage.is_some()
+            {
+                self.last_chunk.and_then(|last| self.timing_until(last))
+            } else {
+                None
+            },
             complete: self.complete,
             usage: self.usage,
             flight: Some(self._in_flight.flight().id()),
@@ -246,28 +286,47 @@ impl RequestLog {
             .progress(self.received, self.received_wire, agent);
     }
 
-    /// A chunk handed to the agent at `now`: the wait since the previous one
-    /// is a gap, and the first one opens the count at zero.
-    fn chunk(&mut self, now: Instant) {
-        let gap = self
-            .last_chunk
-            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
-        self.widen(gap);
-        self.last_chunk = Some(now);
+    /// Count a nonempty decoded upstream chunk on either side of a disconnect.
+    fn received_chunk(&mut self, data: &[u8]) {
+        let now = Instant::now();
+        self.first_chunk.get_or_insert(now);
+        if let Some(last) = self.last_chunk.replace(now) {
+            self.max_chunk_gap = self.max_chunk_gap.max(now.saturating_duration_since(last));
+        }
+        self.received += data.len() as u64;
+        self.stats
+            .down_bytes
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        if self.format == StreamFormat::CheckGeminiArray
+            && let Some(&first) = data.iter().find(|b| !b.is_ascii_whitespace())
+        {
+            self.format = if first == b'[' {
+                StreamFormat::Streaming
+            } else {
+                StreamFormat::Other
+            };
+        }
+    }
+
+    fn timing_until(&self, end: Instant) -> Option<StreamTiming> {
+        Some(StreamTiming {
+            span: end
+                .saturating_duration_since(self.first_chunk?)
+                .as_secs_f64(),
+            max_gap: self
+                .max_chunk_gap
+                .max(end.saturating_duration_since(self.last_chunk?))
+                .as_secs_f64(),
+        })
     }
 
     /// The relay is over for the agent at `now`, so the wait since its last
     /// chunk is its last gap. Whatever is read after that, the agent never
     /// waited for.
-    fn close_gap(&mut self, now: Instant) {
-        self.ended_at.get_or_insert(now);
-        if let Some(last) = self.last_chunk.take() {
-            self.widen(now.saturating_duration_since(last));
-        }
-    }
-
-    fn widen(&mut self, gap: Duration) {
-        self.max_gap = Some(self.max_gap.map_or(gap, |max| max.max(gap)));
+    fn finish_delivery(&mut self) {
+        let now = Instant::now();
+        self.ended_at = Some(now);
+        self.delivery = self.timing_until(now);
     }
 }
 
@@ -335,18 +394,20 @@ impl RelayBody {
         }
     }
 
-    /// Counts the upstream reported in its response headers rather than in
-    /// the body: Kimi's lifetime split of a cache write.
+    /// Observe the response format and Kimi's cache-write lifetime headers.
     pub fn usage_headers(mut self, headers: &HeaderMap) -> Self {
         let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         self.usage
             .header_writes(value(usage::WRITE_5M_HEADER), value(usage::WRITE_1H_HEADER));
+        if let Some(log) = self.log.as_mut() {
+            log.format = StreamFormat::from_response(&log.method, &log.path, log.status, headers);
+        }
         self
     }
 
     fn finish(&mut self) {
         if let Some(log) = self.log.as_mut() {
-            log.close_gap(Instant::now());
+            log.finish_delivery();
         }
         // Only a body read to completion leaves the connection reusable.
         if self.log.as_ref().is_some_and(|log| log.complete)
@@ -390,7 +451,7 @@ impl Drop for RelayBody {
             return;
         };
         if let Some(log) = self.log.as_mut() {
-            log.close_gap(Instant::now());
+            log.finish_delivery();
             log.end_reason.get_or_insert(EndReason::ClientDisconnect);
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -458,13 +519,14 @@ async fn drain(
                     return false;
                 }
             };
-            usage.push(&decoded);
-            if let Some(log) = log.as_mut() {
-                log.received += decoded.len() as u64;
-                log.stats
-                    .down_bytes
-                    .fetch_add(decoded.len() as u64, Ordering::Relaxed);
+            if decoded.is_empty() {
+                tokio::task::yield_now().await;
+                continue;
             }
+            if let Some(log) = log.as_mut() {
+                log.received_chunk(&decoded);
+            }
+            usage.push(&decoded);
             // More than a closing event: the engine is still generating.
             more += decoded.len() as u64;
             if more > GRACE_BYTES {
@@ -516,18 +578,10 @@ impl Body for RelayBody {
                     if decoded.is_empty() {
                         continue;
                     }
-                    self.usage.push(&decoded);
                     if let Some(log) = self.log.as_mut() {
-                        let now = Instant::now();
-                        if log.first_byte.is_none() {
-                            log.first_byte = Some(now);
-                        }
-                        log.chunk(now);
-                        log.received += decoded.len() as u64;
-                        log.stats
-                            .down_bytes
-                            .fetch_add(decoded.len() as u64, Ordering::Relaxed);
+                        log.received_chunk(&decoded);
                     }
+                    self.usage.push(&decoded);
                     let payload = match self.encoder.as_mut() {
                         Some(encoder) => match encoder.push(&decoded) {
                             Ok(payload) => payload,

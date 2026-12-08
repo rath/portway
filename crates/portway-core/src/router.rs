@@ -486,6 +486,21 @@ pub fn named(headers: &HeaderMap, body: &[u8]) -> Named {
     }
 }
 
+/// A generation RPC on Cloud Code, a model, or a deployed Vertex endpoint.
+/// Endpoint IDs identify deployments and are not model names for pricing.
+pub fn generate_action<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
+    if *method != Method::POST {
+        return None;
+    }
+    let mut segments = path.split('?').next()?.rsplit('/');
+    let (target, action) = segments.next()?.rsplit_once(':')?;
+    if target.is_empty() || !matches!(action, "generateContent" | "streamGenerateContent") {
+        return None;
+    }
+    (target == "v1internal" || matches!(segments.next(), Some("models" | "endpoints")))
+        .then_some(action)
+}
+
 /// Model name carried in a Gemini/Vertex custom-method path such as
 /// `/v1beta/models/gemini-2.5-pro:streamGenerateContent` or
 /// `/v1/projects/p/locations/l/publishers/google/models/gemini-2.5-pro:generateContent`.
@@ -883,6 +898,10 @@ mod tests {
             ("/v1beta/models/:generateContent", None),
             ("/v1beta/models/gemini-2.5-pro:", None),
             ("/v1beta/models/gemini-2.5-pro:bad-action", None),
+            (
+                "/v1/projects/p/locations/l/endpoints/123:streamGenerateContent",
+                None,
+            ),
             ("/v1/chat/completions", None),
             ("/v1/messages", None),
         ] {

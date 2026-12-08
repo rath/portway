@@ -1,6 +1,6 @@
 //! Application event fan-out. Core observations are injected, not global.
 use crate::logfmt::{self, Level};
-pub use portway_core::telemetry::{Event, RequestRecord, Telemetry};
+pub use portway_core::telemetry::{Event, RequestRecord, StreamTiming, Telemetry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};

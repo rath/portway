@@ -20,6 +20,7 @@ const request = (overrides = {}) => ({
   body_len: 471859, wire_len: 113246, coding: "zstd", upload: 0.012, ttfb: 0.84,
   received: 2048, received_wire: 900, received_agent: 2048,
   upstream_encoding: "gzip", agent_encoding: null, download: 1.5, max_gap: 0.4, complete: true,
+  stream_timing: { span: 1.5, max_gap: 0.4 }, decode: { rate: 594, approx: false },
   usage: { prompt: 91234, cached: 91100, completion: 891, reasoning: null },
   trouble: false, flight: 7,
   ...overrides,
@@ -41,16 +42,14 @@ test("a request line reads like the terminal's", () => {
     eventLine(request(), new Set(["decode"])),
     [{ text: "594", tone: "good" }, { text: " ", tone: null }, { text: "tok/s", tone: "dim" }],
   );
-  assert.equal(decodeRate(request({ download: 0.49 })), null);
-  assert.deepEqual(decodeRate(request({ download: 0.5 })), { rate: 891 / 0.5, approx: false });
-  assert.equal(decodeRate(request({ complete: false })), null);
-  assert.equal(decodeRate(request({ usage: { prompt: 100, completion: 1 } })), null);
-  assert.equal(decodeRate(request({ path: "/v1internal:generateContent", download: 10 })), null);
-  assert.equal(decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 0.99, max_gap: 0.3 })), null);
-  assert.equal(decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 1.5, max_gap: 1.45 })), null);
-  assert.equal(decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 1.5, max_gap: null })), null);
-  const shortGemini = request({ path: "/v1internal:streamGenerateContent", download: 1.5, max_gap: 0.6 });
-  assert.deepEqual(decodeRate(shortGemini), { rate: 891 / 1.5, approx: true });
+  for (const decode of [null, undefined]) {
+    const unmeasured = request({ decode, download: 10, stream_timing: null });
+    assert.equal(decodeRate(unmeasured), null);
+    assert.deepEqual(eventLine(unmeasured, new Set(["decode"])), []);
+    assert.equal(CELLS.find((cell) => cell.key === "decode").read(unmeasured), null);
+    assert.equal(compile("decode:>0").test(unmeasured), false);
+  }
+  const shortGemini = request({ path: "/v1internal:streamGenerateContent", download: 4.5, decode: { rate: 594, approx: true } });
   assert.deepEqual(
     eventLine(shortGemini, new Set(["decode"])),
     [{ text: "~594", tone: "dim" }, { text: " ", tone: null }, { text: "tok/s", tone: "dim" }],
@@ -59,10 +58,8 @@ test("a request line reads like the terminal's", () => {
   const approxCell = CELLS.find((c) => c.key === "decode").read(shortGemini);
   assert.equal(approxCell.text, "~594");
   assert.equal(approxCell.tone, "dim");
-  assert.deepEqual(
-    decodeRate(request({ path: "/v1internal:streamGenerateContent", download: 3.0, max_gap: null })),
-    { rate: 891 / 3.0, approx: false },
-  );
+  assert.match(approxCell.title, /891 out \/ 1\.50s/);
+  assert.match(approxCell.title, /before the first body chunk/);
 });
 
 test("marks take a separator's place, and off fields close their gap", () => {
@@ -72,7 +69,7 @@ test("marks take a separator's place, and off fields close their gap", () => {
     "12:34:56 200✂model-alpha POST ../completions.",
   );
   assert.equal(lineText(eventLine(request(), new Set(["status", "ttfb"]))), "200 ttfb 840ms");
-  const bare = request({ body_len: 0, wire_len: 0, coding: null, usage: null });
+  const bare = request({ body_len: 0, wire_len: 0, coding: null, usage: null, decode: null });
   assert.equal(lineText(eventLine(bare, new Set(["sizes", "tokens", "status"]))), "200");
 });
 
@@ -110,7 +107,7 @@ test("the detail popup's fields are the terminal's", () => {
   assert.equal(fields.upload, "461KB -> 111KB (zstd, -76%)");
   assert.equal(fields.tokens, "91234 in (91100 cached) -> 891 out");
   assert.equal(fields.decode, "594 tok/s");
-  assert.equal(Object.fromEntries(detailFields(request({ download: 0.05 }))).decode, "not measured");
+  assert.equal(Object.fromEntries(detailFields(request({ decode: null }))).decode, "not measured");
   assert.equal(fields["longest gap"], "400ms");
   assert.equal(Object.fromEntries(detailFields(request({ max_gap: null })))["longest gap"], "not measured");
   assert.equal(fields.ended, "upstream body finished");
@@ -135,7 +132,7 @@ test("the table spells the route out, one cell per field", () => {
   assert.equal(row.decode.text, "594");
   assert.ok(row.decode.numeric);
   assert.ok(row.ttfb.numeric && !row.path.numeric);
-  const blank = rowCells(request({ body_len: 0, wire_len: 0, coding: null, usage: null }), cells);
+  const blank = rowCells(request({ body_len: 0, wire_len: 0, coding: null, usage: null, decode: null }), cells);
   assert.equal(blank.length, cells.length, "a blank cell still holds its place");
   assert.equal(blank.find((cell) => cell.key === "raw").text, "");
 });
@@ -207,7 +204,7 @@ test("column lists are validated", () => {
 test("search terms, phrases and negation", () => {
   assert.deepEqual(tokenize('a -b "c d"').map((t) => [t.negated, t.text, t.phrase]),
     [[false, "a", false], [true, "b", false], [false, "c d", true]]);
-  const events = [request(), request({ seq: 3, model: "beta", status: 502, trouble: true, max_gap: 21.3 }), log()];
+  const events = [request(), request({ seq: 3, model: "beta", status: 502, trouble: true, max_gap: 21.3, decode: null }), log()];
   const run = (query) => events.filter(compile(query).test).map((e) => e.seq);
   assert.deepEqual(run(""), [1, 3, 2]);
   assert.deepEqual(run("status:5xx"), [3]);
@@ -222,7 +219,12 @@ test("search terms, phrases and negation", () => {
   assert.deepEqual(run("gap:<1s"), [1]);
   assert.deepEqual(compile("gap:soon").errors.length, 1);
   assert.deepEqual(run("tok:>90K"), [1, 3]);
-  assert.deepEqual(run("decode:>500"), [1, 3]);
+  assert.deepEqual(run("decode:>500"), [1]);
+  assert.deepEqual(run("decode:500"), [1]);
+  assert.deepEqual(run("decode:=500"), []);
+  assert.deepEqual(run("decode:=594"), [1]);
+  assert.deepEqual(run("ttfb:=500ms"), []);
+  assert.deepEqual(run("ttfb:500ms"), [1, 3]);
   assert.deepEqual(run("decode:<500"), []);
   assert.deepEqual(compile("decode:fast").errors.length, 1);
   assert.deepEqual(run("completions"), [1, 3]);

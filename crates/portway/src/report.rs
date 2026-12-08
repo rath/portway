@@ -676,6 +676,7 @@ mod tests {
             agent_encoding: None,
             download: Some(0.020),
             max_gap: None,
+            stream_timing: None,
             complete,
             usage: None,
             flight: None,

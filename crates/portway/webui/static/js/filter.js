@@ -18,7 +18,7 @@
 //   ttfb:>2s  gap:>20s  size:>1MB  down:>10KB  tok:>50K  decode:>100   compare a number
 
 import { displayModel, aliasRevision } from "./modelnames.js";
-import { decodeRate, lineText, requestLine, logLine, ALL_COLUMNS } from "./eventline.js";
+import { lineText, requestLine, logLine, ALL_COLUMNS } from "./eventline.js";
 
 const EVERY_COLUMN = new Set(ALL_COLUMNS);
 const LEVELS = { INFO: 0, WARNING: 1, ERROR: 2 };
@@ -50,10 +50,10 @@ function count(text) {
   return Number(match[1]) * { "": 1, k: 1e3, m: 1e6 }[(match[2] || "").toLowerCase()];
 }
 
-/** `>=2s` → [">=", "2s"]; a bare value compares for equality. */
-function comparison(text) {
+/** `>=2s` → [">=", "2s"]; the caller chooses the operator for a bare value. */
+function comparison(text, implicit = "=") {
   const match = /^(>=|<=|>|<|=)?(.*)$/.exec(text);
-  return [match[1] || "=", match[2]];
+  return [match[1] || implicit, match[2]];
 }
 
 function compare(op, left, right) {
@@ -133,45 +133,42 @@ function term({ text, phrase }) {
           default: return `is: wants cut, trouble, log, request, fresh, reused, coded, catalog or background, not "${raw}"`;
         }
       case "ttfb": {
-        const [op, value] = comparison(raw);
+        const [op, value] = comparison(raw, ">=");
         const limit = seconds(value);
         if (limit === null) return `ttfb: wants a time like >2s or <300ms, not "${raw}"`;
-        return request((event) => compare(op === "=" ? ">=" : op, event.ttfb, limit));
+        return request((event) => compare(op, event.ttfb, limit));
       }
       case "gap": {
-        const [op, value] = comparison(raw);
+        const [op, value] = comparison(raw, ">=");
         const limit = seconds(value);
         if (limit === null) return `gap: wants a time like >20s or <1s, not "${raw}"`;
         return request((event) => event.max_gap != null &&
-          compare(op === "=" ? ">=" : op, event.max_gap, limit));
+          compare(op, event.max_gap, limit));
       }
       case "size": {
-        const [op, value] = comparison(raw);
+        const [op, value] = comparison(raw, ">=");
         const limit = bytes(value);
         if (limit === null) return `size: wants a size like >1MB, not "${raw}"`;
-        return request((event) => compare(op === "=" ? ">=" : op, event.body_len, limit));
+        return request((event) => compare(op, event.body_len, limit));
       }
       case "down": {
-        const [op, value] = comparison(raw);
+        const [op, value] = comparison(raw, ">=");
         const limit = bytes(value);
         if (limit === null) return `down: wants a size like >10KB, not "${raw}"`;
-        return request((event) => compare(op === "=" ? ">=" : op, event.received, limit));
+        return request((event) => compare(op, event.received, limit));
       }
       case "tok": {
-        const [op, value] = comparison(raw);
+        const [op, value] = comparison(raw, ">=");
         const limit = count(value);
         if (limit === null) return `tok: wants a count like >50K, not "${raw}"`;
         return request((event) => event.usage != null &&
-          compare(op === "=" ? ">=" : op, event.usage.prompt + event.usage.completion, limit));
+          compare(op, event.usage.prompt + event.usage.completion, limit));
       }
       case "decode": {
-        const [op, value] = comparison(raw);
+        const [op, value] = comparison(raw, ">=");
         const limit = count(value);
         if (limit === null) return `decode: wants a rate like >100 or <50, not "${raw}"`;
-        return request((event) => {
-          const decode = decodeRate(event);
-          return decode != null && compare(op === "=" ? ">=" : op, decode.rate, limit);
-        });
+        return request((event) => event.decode != null && compare(op, event.decode.rate, limit));
       }
       default:
         break;

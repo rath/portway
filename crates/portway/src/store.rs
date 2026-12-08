@@ -36,7 +36,7 @@ const QUEUE: usize = 4096;
 const POLL: Duration = Duration::from_millis(200);
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// `ts_unix` is the epoch second the row reached the store, not the request's
 /// own clock: the writer's clock is the one the window is measured against.
@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS requests (
   cache_write_5m_tokens INTEGER,
   cache_write_1h_tokens INTEGER,
   cache_write_30m_tokens INTEGER,
-  cache_write_12h_tokens INTEGER
+  cache_write_12h_tokens INTEGER,
+  stream_span_ms REAL,
+  stream_max_gap_ms REAL
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts_unix);
 CREATE TABLE IF NOT EXISTS logs (
@@ -142,13 +144,20 @@ ALTER TABLE requests ADD COLUMN cache_write_30m_tokens INTEGER;
 ALTER TABLE requests ADD COLUMN cache_write_12h_tokens INTEGER;
 ";
 
+/// v7 -> v8: upstream chunk timing for decode rates. Prior rows lack it.
+const MIGRATE_V7: &str = "
+ALTER TABLE requests ADD COLUMN stream_span_ms REAL;
+ALTER TABLE requests ADD COLUMN stream_max_gap_ms REAL;
+";
+
 const INSERT_REQUEST: &str = "INSERT INTO requests (
   ts_unix, model, method, path, status, dns_ms, tcp_ms, tls_ms, body_len,
   wire_len, coding, upload_ms, ttfb_ms, received, received_wire,
   upstream_encoding, download_ms, complete, prompt_tokens, cached_tokens,
   completion_tokens, reasoning_tokens, received_agent, upstream, tier, max_gap_ms,
-  cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_30m_tokens, cache_write_12h_tokens
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_30m_tokens, cache_write_12h_tokens,
+  stream_span_ms, stream_max_gap_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 const INSERT_LOG: &str = "INSERT INTO logs (ts_unix, level, message) VALUES (?, ?, ?)";
 
@@ -364,24 +373,14 @@ fn open_create(db: &Path) -> Result<Connection, String> {
             ));
         }
         if version < SCHEMA_VERSION {
-            let steps = match version {
-                0 => SCHEMA.to_string(),
-                1 => {
-                    format!(
-                        "{MIGRATE_V1}{MIGRATE_V2}{MIGRATE_V3}{MIGRATE_V4}{MIGRATE_V5}{MIGRATE_V6}"
-                    )
-                }
-                2 => format!("{MIGRATE_V2}{MIGRATE_V3}{MIGRATE_V4}{MIGRATE_V5}{MIGRATE_V6}"),
-                3 => format!("{MIGRATE_V3}{MIGRATE_V4}{MIGRATE_V5}{MIGRATE_V6}"),
-                4 => format!("{MIGRATE_V4}{MIGRATE_V5}{MIGRATE_V6}"),
-                5 => format!("{MIGRATE_V5}{MIGRATE_V6}"),
-                6 => MIGRATE_V6.to_string(),
-                other => {
-                    return Err(format!(
-                        "{}: unsupported schema version {other}",
-                        db.display()
-                    ));
-                }
+            let steps = if version == 0 {
+                SCHEMA.to_owned()
+            } else {
+                const MIGRATIONS: [&str; SCHEMA_VERSION as usize - 1] = [
+                    MIGRATE_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6,
+                    MIGRATE_V7,
+                ];
+                MIGRATIONS[version as usize - 1..].concat()
             };
             tx.execute_batch(&steps)
                 .map_err(|err| format!("{}: {err}", db.display()))?;
@@ -572,6 +571,8 @@ fn insert(tx: &Transaction<'_>, batch: &[Event]) -> rusqlite::Result<()> {
                     record.usage.and_then(|u| u.cache_write_1h).map(clamp_i64),
                     record.usage.and_then(|u| u.cache_write_30m).map(clamp_i64),
                     record.usage.and_then(|u| u.cache_write_12h).map(clamp_i64),
+                    ms(record.stream_timing.map(|timing| timing.span)),
+                    ms(record.stream_timing.map(|timing| timing.max_gap)),
                 ])?;
             }
             Event::Log { level, message, .. } => {
@@ -692,6 +693,7 @@ mod tests {
             agent_encoding: None,
             download: Some(0.018),
             max_gap: Some(0.011),
+            stream_timing: None,
             complete,
             usage: Some(Usage {
                 prompt: 18234,

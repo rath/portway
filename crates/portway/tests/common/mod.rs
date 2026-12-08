@@ -93,6 +93,12 @@ pub enum Reply {
     /// many milliseconds: the last chunk and the EOF in separate segments,
     /// as a server delivers them.
     UsageStreamLingers(u64),
+    /// A response delivered in separate body frames at a fixed interval.
+    TimedChunks {
+        content_type: &'static str,
+        parts: &'static [&'static str],
+        gap_ms: u64,
+    },
 }
 
 /// The counts both usage replies report, so a test can expect one set of
@@ -452,6 +458,20 @@ async fn respond(
             .header("content-type", "text/event-stream")
             .body(
                 stream::Linger::new(usage_stream(), std::time::Duration::from_millis(hold)).boxed(),
+            )
+            .unwrap(),
+        Reply::TimedChunks {
+            content_type,
+            parts,
+            gap_ms,
+        } => Response::builder()
+            .header("content-type", content_type)
+            .body(
+                stream::Chunks::new(
+                    parts.iter().map(|part| part.as_bytes().to_vec()).collect(),
+                    std::time::Duration::from_millis(gap_ms),
+                )
+                .boxed(),
             )
             .unwrap(),
         Reply::CacheWriteJson => Response::builder()
@@ -863,24 +883,30 @@ mod stream {
     use bytes::Bytes;
     use http_body::{Body, Frame};
 
-    /// Independent zstd frames delivered with an idle gap, the shape that
-    /// breaks decoders built on AsyncRead adapters.
+    /// Body frames delivered with an idle gap between them.
     pub struct Chunks {
-        chunks: Vec<Vec<u8>>,
-        sent: usize,
+        chunks: std::vec::IntoIter<Vec<u8>>,
+        interval: Duration,
         gap: Option<Pin<Box<tokio::time::Sleep>>>,
     }
 
     impl Chunks {
+        pub fn new(chunks: Vec<Vec<u8>>, interval: Duration) -> Self {
+            Self {
+                chunks: chunks.into_iter(),
+                interval,
+                gap: None,
+            }
+        }
+
         pub fn zstd_pair() -> Self {
-            Chunks {
-                chunks: vec![
+            Self::new(
+                vec![
                     zstd::bulk::compress(b"data: one\n\n", 3).unwrap(),
                     zstd::bulk::compress(b"data: two\n\n", 3).unwrap(),
                 ],
-                sent: 0,
-                gap: None,
-            }
+                Duration::from_millis(40),
+            )
         }
     }
 
@@ -892,20 +918,16 @@ mod stream {
             mut self: Pin<&mut Self>,
             cx: &mut Context<'_>,
         ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-            if self.sent >= self.chunks.len() {
+            if let Some(gap) = self.gap.as_mut()
+                && gap.as_mut().poll(cx).is_pending()
+            {
+                return Poll::Pending;
+            }
+            let Some(chunk) = self.chunks.next() else {
                 return Poll::Ready(None);
-            }
-            if self.sent > 0 {
-                let gap = self
-                    .gap
-                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_millis(40))));
-                if gap.as_mut().poll(cx).is_pending() {
-                    return Poll::Pending;
-                }
-            }
-            let chunk = self.chunks[self.sent].clone();
-            self.sent += 1;
-            self.gap = None;
+            };
+            self.gap = (!self.chunks.as_slice().is_empty())
+                .then(|| Box::pin(tokio::time::sleep(self.interval)));
             Poll::Ready(Some(Ok(Frame::data(Bytes::from(chunk)))))
         }
     }

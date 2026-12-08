@@ -191,18 +191,29 @@ pub fn draw(frame: &mut Frame, state: &State, header: &Header) {
     } else if state.help {
         popup(t, frame, area, "keys", help_lines(t));
     } else if state.picker {
-        popup(t, frame, area, "columns", column_lines(state));
+        popup(t, frame, area, "columns", column_lines(state, area.height));
     } else if state.themes {
         popup(t, frame, area, "theme", theme_lines(state));
     } else if state.detail
         && let Some(record) = state.selected()
     {
+        let lines = detail_lines(t, record, &state.aliases);
+        let height = usize::from(area.height.saturating_sub(2));
+        let max_scroll = lines.len().saturating_sub(height);
+        let offset = state.detail_scroll.get().min(max_scroll);
+        state.detail_scroll_max.set(max_scroll);
+        state.detail_scroll.set(offset);
+        let title = if max_scroll > 0 {
+            "request · ↑↓ scroll"
+        } else {
+            "request"
+        };
         popup(
             t,
             frame,
             area,
-            "request",
-            detail_lines(t, record, &state.aliases),
+            title,
+            lines.into_iter().skip(offset).take(height).collect(),
         );
     }
 }
@@ -2059,11 +2070,16 @@ fn footer(state: &State, width: u16) -> Paragraph<'static> {
 
 /// The picker: every column, on or off, with the one under the cursor
 /// reversed the way a selected line is.
-fn column_lines(state: &State) -> Vec<Line<'static>> {
+fn column_lines(state: &State, height: u16) -> Vec<Line<'static>> {
     let t = state.theme;
+    // Reserve the borders and key hint. Keep the selected column on screen.
+    let rows = usize::from(height.saturating_sub(3));
+    let first = (state.picker_at + 1).saturating_sub(rows);
     let mut lines: Vec<Line<'static>> = COLUMNS
         .into_iter()
         .enumerate()
+        .skip(first)
+        .take(rows)
         .map(|(at, column)| {
             let on = state.columns.contains(column);
             let line = Line::from(vec![
@@ -2327,12 +2343,15 @@ fn help_lines(t: &Theme) -> Vec<Line<'static>> {
 mod tests {
     use super::*;
     use crate::forwarder::{CompressionIssue, StatsView};
-    use crate::telemetry::Event;
+    use crate::telemetry::{Event, StreamTiming};
     use crate::tui::theme::{TERMINAL, THEMES};
     use crate::usage::Usage;
     use crate::watch;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{
+        Event as TermEvent, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
+    };
     use std::sync::Arc;
 
     fn record(model: &str, status: u16) -> RequestRecord {
@@ -2361,6 +2380,7 @@ mod tests {
             agent_encoding: None,
             download: Some(0.018),
             max_gap: None,
+            stream_timing: None,
             complete: true,
             usage: None,
             flight: None,
@@ -2399,6 +2419,79 @@ mod tests {
 
     fn screen(width: u16, height: u16, state: &State) -> String {
         screen_of(width, height, state, &header())
+    }
+
+    fn press(state: &mut State, code: KeyCode) -> crate::tui::Action {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        crate::tui::key_press_action(key, state, &crate::tui::Settings::default())
+    }
+
+    #[test]
+    fn clipped_request_details_scroll_without_moving_the_event_cursor() {
+        let mut state = State::new();
+        for model in ["first", "second"] {
+            state.push(Event::Request(Arc::new(record(model, 200))));
+        }
+        state.to_oldest();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            crate::tui::Action::LayoutChanged
+        ));
+        let top = screen(80, 16, &state);
+        assert!(top.contains("↑↓ scroll") && top.contains("when"), "{top}");
+        press(&mut state, KeyCode::Down);
+        let bottom = screen(80, 16, &state);
+        assert!(
+            bottom.contains("ended") && bottom.contains("upstream body finished"),
+            "{bottom}"
+        );
+        assert_eq!(state.selected().unwrap().model, "first");
+
+        let mouse = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 10,
+            row: 8,
+            modifiers: KeyModifiers::NONE,
+        };
+        crate::tui::apply(
+            TermEvent::Mouse(mouse),
+            &mut state,
+            &crate::tui::Settings::default(),
+        );
+        assert_eq!(screen(80, 16, &state), top);
+        press(&mut state, KeyCode::End);
+        let tall = screen(80, 24, &state);
+        assert!(
+            tall.contains("when") && tall.contains("ended") && !tall.contains("↑↓ scroll"),
+            "{tall}"
+        );
+        assert_eq!(screen(80, 16, &state), top);
+        press(&mut state, KeyCode::End);
+        press(&mut state, KeyCode::Esc);
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(screen(80, 16, &state), top);
+    }
+
+    #[test]
+    fn short_column_picker_keeps_the_selected_decode_toggle_visible() {
+        let mut state = State::new();
+        press(&mut state, KeyCode::Char('c'));
+        for _ in 1..COLUMNS.len() {
+            press(&mut state, KeyCode::Down);
+        }
+        let selected = screen(80, 11, &state);
+        assert!(
+            selected.contains("✓ decode") && selected.contains("space/↵ toggle"),
+            "{selected}"
+        );
+        press(&mut state, KeyCode::Char(' '));
+        assert!(!state.columns.contains(Column::Decode));
+        let toggled = screen(80, 11, &state);
+        assert!(toggled.contains("· decode"), "{toggled}");
+        for _ in 1..COLUMNS.len() {
+            press(&mut state, KeyCode::Up);
+        }
+        assert!(screen(80, 11, &state).contains("✓ time"));
     }
 
     fn screen_of(width: u16, height: u16, state: &State, header: &Header) -> String {
@@ -2962,14 +3055,17 @@ mod tests {
                     && line.trim_end().ends_with(" 0")),
             "{popup:#?}"
         );
-        // The shared fixture's 18ms download is below the 500ms streaming floor.
+        // The shared fixture predates upstream stream timing.
         assert_eq!(field_text(&counted, "decode"), "not measured");
 
         // A streamed answer lasting at least 500ms shows its decode throughput
         // on the line (in good + dim) and in the detail popup, and can also be
         // shown without the wider tokens column.
         let mut streamed = counted.clone();
-        streamed.download = Some(7.5);
+        streamed.stream_timing = Some(StreamTiming {
+            span: 7.5,
+            max_gap: 0.1,
+        });
         let line = request_line(&TERMINAL, &streamed, Columns::ALL, &ModelAliases::new());
         let plain = text(&line);
         assert!(
@@ -3002,10 +3098,8 @@ mod tests {
             "23:41:02 tok 18.2K(99% cached)→891"
         );
 
-        // Non-streaming `:generateContent` hides decode speed. Gemini
-        // `:streamGenerateContent` omits `<1s` and single-burst `1s..3s`
-        // responses, shows multi-chunk `1s..3s` as dim `~tok/s`, and marks
-        // `3s+` settled in `good`.
+        // Gemini shows a dim estimate below 3s and a settled rate at 3s or
+        // more. Both need enough streaming outside the longest gap.
         let mut buffered = streamed.clone();
         buffered.path = "/v1internal:generateContent".into();
         let buffered_line = text(&request_line(
@@ -3019,8 +3113,10 @@ mod tests {
 
         let mut gemini = streamed;
         gemini.path = "/v1internal:streamGenerateContent?alt=sse".into();
-        gemini.download = Some(0.9);
-        gemini.max_gap = Some(0.4);
+        gemini.stream_timing = Some(StreamTiming {
+            span: 0.9,
+            max_gap: 0.4,
+        });
         let too_short = text(&request_line(
             &TERMINAL,
             &gemini,
@@ -3030,8 +3126,10 @@ mod tests {
         assert!(!too_short.contains("tok/s"), "{too_short}");
         assert_eq!(field_text(&gemini, "decode"), "not measured");
 
-        gemini.download = Some(1.5);
-        gemini.max_gap = Some(1.45);
+        gemini.stream_timing = Some(StreamTiming {
+            span: 1.5,
+            max_gap: 1.45,
+        });
         let single_burst = text(&request_line(
             &TERMINAL,
             &gemini,
@@ -3041,7 +3139,10 @@ mod tests {
         assert!(!single_burst.contains("tok/s"), "{single_burst}");
         assert_eq!(field_text(&gemini, "decode"), "not measured");
 
-        gemini.max_gap = Some(0.6);
+        gemini.stream_timing = Some(StreamTiming {
+            span: 1.5,
+            max_gap: 0.6,
+        });
         let approx_line = request_line(&TERMINAL, &gemini, Columns::ALL, &ModelAliases::new());
         let approx_plain = text(&approx_line);
         assert!(approx_plain.ends_with(" ~594 tok/s"), "{approx_plain}");
@@ -3052,7 +3153,10 @@ mod tests {
         assert_eq!(approx_line.spans[an - 1].style.fg, Some(TERMINAL.dim));
         assert_eq!(field_text(&gemini, "decode"), "~594 tok/s (short stream)");
 
-        gemini.download = Some(5.0);
+        gemini.stream_timing = Some(StreamTiming {
+            span: 5.0,
+            max_gap: 0.6,
+        });
         let long_line = request_line(&TERMINAL, &gemini, Columns::ALL, &ModelAliases::new());
         let long_plain = text(&long_line);
         assert!(long_plain.ends_with(" 178 tok/s"), "{long_plain}");

@@ -25,6 +25,16 @@ impl Level {
         }
     }
 }
+
+/// Timing of a sequence of chunks, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StreamTiming {
+    /// Time from the first observation to the last.
+    pub span: f64,
+    /// Longest interval between consecutive observations.
+    pub max_gap: f64,
+}
+
 /// One finished request, with the numbers the log line is rendered from.
 #[derive(Debug, Clone)]
 pub struct RequestRecord {
@@ -56,6 +66,7 @@ pub struct RequestRecord {
     pub coding: Coding,
     /// First body byte to the last byte ACKed by the peer's kernel.
     pub upload: Option<f64>,
+    /// Time from the start of forwarding until the upstream response headers arrive.
     pub ttfb: f64,
     /// Response body as the agent got it, and as it came off the upstream.
     pub received: u64,
@@ -75,6 +86,10 @@ pub struct RequestRecord {
     /// stalled stream counts the same silence; the receiver's own record of
     /// the request says whether the upstream was the quiet one.
     pub max_gap: Option<f64>,
+    /// First through last nonempty decoded upstream body chunk on a completed
+    /// streaming response with usage. Includes chunks read during disconnect
+    /// grace and excludes the wait for EOF. Older records have no measurement.
+    pub stream_timing: Option<StreamTiming>,
     /// False when the relay ended before the upstream body did: an agent
     /// abort, an upstream error or a read timeout.
     pub complete: bool,

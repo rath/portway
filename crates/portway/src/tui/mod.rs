@@ -507,6 +507,14 @@ fn apply_action(event: TermEvent, state: &mut State, settings: &Settings) -> Act
             if state.flights_open || state.picker || state.themes {
                 return Action::Ignored;
             }
+            if state.detail && state.detail_scroll_max.get() > 0 {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => state.scroll_detail(-3),
+                    MouseEventKind::ScrollDown => state.scroll_detail(3),
+                    _ => return Action::Ignored,
+                }
+                return Action::Changed;
+            }
             if state.usage_open {
                 if state.usage_rates {
                     match mouse.kind {
@@ -535,7 +543,8 @@ fn apply_action(event: TermEvent, state: &mut State, settings: &Settings) -> Act
                 _ => Action::Ignored,
             }
         }
-        TermEvent::Resize(_, _) | TermEvent::FocusGained | TermEvent::FocusLost => Action::Changed,
+        TermEvent::Resize(_, _) => Action::LayoutChanged,
+        TermEvent::FocusGained | TermEvent::FocusLost => Action::Changed,
         _ => Action::Ignored,
     }
 }
@@ -674,6 +683,22 @@ fn key_press_action(key: KeyEvent, state: &mut State, settings: &Settings) -> Ac
     let confirming = state.confirm_quit;
     state.confirm_quit = false;
 
+    if state.detail && state.detail_scroll_max.get() > 0 {
+        let delta = match key.code {
+            KeyCode::Down | KeyCode::Char('j') => Some(1),
+            KeyCode::Up | KeyCode::Char('k') => Some(-1),
+            KeyCode::End | KeyCode::Char('G') | KeyCode::PageDown | KeyCode::Char(' ') => {
+                Some(isize::MAX)
+            }
+            KeyCode::Home | KeyCode::Char('g') | KeyCode::PageUp => Some(isize::MIN),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            state.scroll_detail(delta);
+            return Action::Changed;
+        }
+    }
+
     match key.code {
         KeyCode::Char('q') => {
             // An attached viewer owns no relays and can always leave.
@@ -690,7 +715,15 @@ fn key_press_action(key: KeyEvent, state: &mut State, settings: &Settings) -> Ac
         KeyCode::Char('G') | KeyCode::End => state.to_newest(),
         // A log line has no record to show, so Enter stays a no-op there
         // rather than arming a popup that appears on the next scroll.
-        KeyCode::Enter => state.detail = !state.detail && state.selected().is_some(),
+        KeyCode::Enter => {
+            state.detail = !state.detail && state.selected().is_some();
+            state.detail_scroll.set(0);
+            state.detail_scroll_max.set(0);
+            if state.detail {
+                // Measure the popup before processing another queued scroll key.
+                return Action::LayoutChanged;
+            }
+        }
         KeyCode::Char('f') => {
             state.flights_open = true;
             state.help = false;
@@ -965,6 +998,7 @@ mod tests {
             agent_encoding: None,
             download: Some(0.001),
             max_gap: None,
+            stream_timing: None,
             complete: true,
             usage: None,
             flight: None,
@@ -1022,6 +1056,7 @@ mod tests {
                 agent_encoding: None,
                 download: None,
                 max_gap: None,
+                stream_timing: None,
                 complete: true,
                 usage: Some(Usage {
                     prompt: 3_000,

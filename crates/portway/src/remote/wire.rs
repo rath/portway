@@ -243,6 +243,8 @@ struct RecordData {
     // A console older than the field sends none: that answer was not measured.
     #[serde(default)]
     max_gap: Option<f64>,
+    #[serde(default)]
+    stream_timing: Option<crate::telemetry::StreamTiming>,
     complete: bool,
     #[serde(default, deserialize_with = "optional_usage")]
     usage: Option<Usage>,

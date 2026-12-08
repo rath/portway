@@ -85,6 +85,8 @@ fn request(seq: u64, ts: f64, record: &RequestRecord) -> Value {
         "agent_encoding": record.agent_encoding,
         "download": record.download,
         "max_gap": record.max_gap,
+        "stream_timing": record.stream_timing,
+        "decode": board::decode_rate(record),
         "complete": record.complete,
         "usage": usage,
         "trouble": record.status >= 400 || !record.complete,
@@ -406,10 +408,56 @@ mod tests {
             agent_encoding: None,
             download: None,
             max_gap: None,
+            stream_timing: None,
             complete: true,
             usage: None,
             flight: None,
         }))
+    }
+
+    #[test]
+    fn event_decode_uses_the_same_stream_clock_in_the_browser_and_remote_tui() {
+        use crate::telemetry::StreamTiming;
+        use crate::usage::Usage;
+
+        let mut turn = sample(
+            Method::POST,
+            "/v1/endpoints/123:streamGenerateContent?alt=sse",
+            "",
+        );
+        let Event::Request(record) = &mut turn else {
+            unreachable!()
+        };
+        let record = Arc::make_mut(record);
+        record.download = Some(0.75);
+        record.stream_timing = Some(StreamTiming {
+            span: 1.5,
+            max_gap: 1.3,
+        });
+        record.usage = Some(Usage {
+            completion: 120,
+            ..Usage::default()
+        });
+        let json = event(1, 1.0, &turn);
+        assert_eq!(json["decode"], json!({"rate": 80.0, "approx": true}));
+        assert_eq!(json["stream_timing"], json!({"span": 1.5, "max_gap": 1.3}));
+
+        #[cfg(feature = "tui")]
+        {
+            let remote_rate = |payload| {
+                let wire: crate::remote::wire::WireEvent = serde_json::from_value(payload).unwrap();
+                let Event::Request(remote) = wire.into_event() else {
+                    panic!("expected a request")
+                };
+                assert_eq!(remote.usage.unwrap().completion, 120);
+                serde_json::to_value(board::decode_rate(&remote)).unwrap()
+            };
+            assert_eq!(remote_rate(json.clone()), json["decode"]);
+            let mut legacy = json;
+            legacy.as_object_mut().unwrap().remove("decode");
+            legacy.as_object_mut().unwrap().remove("stream_timing");
+            assert_eq!(remote_rate(legacy), Value::Null);
+        }
     }
 
     #[test]

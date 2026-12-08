@@ -28,7 +28,7 @@ use rusqlite::types::Value;
 use crate::forwarder::Coding;
 use crate::logfmt::{self, Level};
 use crate::store;
-use crate::telemetry::{Event, RequestRecord};
+use crate::telemetry::{Event, RequestRecord, StreamTiming};
 use crate::usage::Usage;
 
 /// How much history the dashboard loads, and how wide its window then is: one
@@ -158,17 +158,10 @@ pub struct Window {
     pub coverage: Duration,
 }
 
-/// The reading side of a database: one connection, the schema's own column
-/// list, and the file identity used to detect replacement.
+/// The read-only connection and the file identity used to detect replacement.
 struct Reader {
     connection: Connection,
     identity: Option<(u64, u64)>,
-    tokens: bool,
-    agent: bool,
-    upstream: bool,
-    tier: bool,
-    gap: bool,
-    writes: bool,
 }
 
 /// What a row is read by: a window cutoff, or the id the last poll stopped at.
@@ -250,16 +243,9 @@ impl Reader {
         let Some(connection) = store::open_existing(db)? else {
             return Ok(None);
         };
-        let version = store::schema_version(&connection)?;
         Ok(Some(Reader {
             connection,
             identity,
-            tokens: version >= 2,
-            agent: version >= 3,
-            upstream: version >= 4,
-            tier: version >= 5,
-            gap: version >= 6,
-            writes: version >= 7,
         }))
     }
 
@@ -303,20 +289,28 @@ impl Reader {
     }
 
     fn requests(&self, key: Key) -> Result<Vec<Stored>, String> {
-        let columns = match (self.tokens, self.agent, self.upstream, self.tier, self.gap) {
-            (true, true, true, true, true) => REQUEST_COLUMNS,
-            (true, true, true, true, false) => REQUEST_COLUMNS_V5,
-            (true, true, true, false, _) => REQUEST_COLUMNS_V4,
-            (true, true, false, _, _) => REQUEST_COLUMNS_V3,
-            (true, false, _, _, _) => REQUEST_COLUMNS_V2,
+        // The recorder may upgrade in place while this reader is attached.
+        // Choose columns from the same read transaction as the rows.
+        let version = store::schema_version(&self.connection)?;
+        let columns = match version {
+            6.. => REQUEST_COLUMNS,
+            5 => REQUEST_COLUMNS_V5,
+            4 => REQUEST_COLUMNS_V4,
+            3 => REQUEST_COLUMNS_V3,
+            2 => REQUEST_COLUMNS_V2,
             _ => REQUEST_COLUMNS_V1,
         };
-        let writes = if self.writes {
+        let writes = if version >= 7 {
             "cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_30m_tokens, cache_write_12h_tokens"
         } else {
             "NULL, NULL, NULL, NULL, NULL"
         };
-        let sql = read("requests", &format!("{columns}, {writes}"), key);
+        let stream = if version >= 8 {
+            "stream_span_ms, stream_max_gap_ms"
+        } else {
+            "NULL, NULL"
+        };
+        let sql = read("requests", &format!("{columns}, {writes}, {stream}"), key);
         let param = match key {
             Key::Since(cutoff) => Value::Real(cutoff),
             Key::After(id) => Value::Integer(id),
@@ -354,6 +348,9 @@ impl Reader {
                         agent_encoding: None,
                         download: seconds(row.get(17)?),
                         max_gap: seconds(row.get(26)?),
+                        stream_timing: seconds(row.get(32)?)
+                            .zip(seconds(row.get(33)?))
+                            .map(|(span, max_gap)| StreamTiming { span, max_gap }),
                         complete: row.get::<_, i64>(18)? != 0,
                         // Both counts or neither, the same rule the scanner
                         // applies to what the engine reported.
@@ -739,8 +736,12 @@ mod tests {
             received_agent: 40,
             upstream_encoding: "gzip".to_string(),
             agent_encoding: None,
-            download: Some(0.018),
-            max_gap: Some(0.011),
+            download: Some(2.25),
+            max_gap: Some(1.0),
+            stream_timing: Some(StreamTiming {
+                span: 1.5,
+                max_gap: 0.75,
+            }),
             complete: true,
             usage: Some(Usage {
                 prompt: 18_234,
@@ -796,6 +797,7 @@ mod tests {
         assert_eq!(record.upstream_encoding, written.upstream_encoding);
         assert_eq!(record.download, written.download);
         assert_eq!(record.max_gap, written.max_gap);
+        assert_eq!(record.stream_timing, written.stream_timing);
         assert_eq!(record.complete, written.complete);
         assert_eq!(record.usage, written.usage);
     }
@@ -808,6 +810,7 @@ mod tests {
         let recorder = store::spawn(&dir, 0).unwrap();
         let mut quiet = request("23:41:02");
         quiet.usage = None;
+        quiet.stream_timing = None;
         recorder.sender().send(record(quiet)).unwrap();
         recorder.shutdown();
 
@@ -817,6 +820,51 @@ mod tests {
             panic!("a request row read back as a log row");
         };
         assert!(record.usage.is_none());
+        assert!(record.stream_timing.is_none());
+    }
+
+    #[test]
+    fn pre_v8_rows_with_usage_have_no_decode_measurement_before_or_after_upgrade() {
+        let dir = dir("stream-upgrade");
+        let db = dir.join(store::DB_FILE);
+        let recorder = store::spawn(&dir, 0).unwrap();
+        recorder.sender().send(record(request("23:41:02"))).unwrap();
+        recorder.shutdown();
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE requests DROP COLUMN stream_span_ms;
+             ALTER TABLE requests DROP COLUMN stream_max_gap_ms;
+             PRAGMA user_version = 7;",
+            )
+            .unwrap();
+
+        let reader = Reader::open(&db).unwrap().unwrap();
+        let (old, _) = reader.since(0.0).unwrap();
+        let cursor = old[0].cursor();
+        let assert_old = |row: &Stored| {
+            let Stored::Request { record, .. } = row else {
+                panic!("expected the original request")
+            };
+            assert_eq!(record.usage, request("").usage);
+            assert_eq!(record.download, Some(2.25));
+            assert!(record.stream_timing.is_none());
+        };
+        assert_old(&old[0]);
+        assert_eq!(store::schema_version(&connection).unwrap(), 7);
+
+        let recorder = store::spawn(&dir, 0).unwrap();
+        let new_request = request("23:42:02");
+        let timing = new_request.stream_timing.unwrap();
+        recorder.sender().send(record(new_request)).unwrap();
+        recorder.shutdown();
+        assert_eq!(store::schema_version(&connection).unwrap(), 8);
+        assert_old(&reader.since(0.0).unwrap().0[0]);
+        let (new, _) = reader.tail(cursor, Cursor::default()).unwrap();
+        let [Stored::Request { record, .. }] = new.as_slice() else {
+            panic!("expected only the new request")
+        };
+        assert_eq!(record.stream_timing, Some(timing));
     }
 
     /// A log row is replayed as its own kind of entry, at its own level — the
@@ -910,7 +958,6 @@ mod tests {
         drop(connection);
 
         let reader = Reader::open(&db).unwrap().unwrap();
-        assert!(!reader.tokens);
         let (rows, _) = reader.since(0.0).unwrap();
         let Stored::Request { record, .. } = &rows[0] else {
             panic!("a request row read back as a log row");

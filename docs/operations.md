@@ -250,6 +250,7 @@ adds `--config` automatically must omit it for remote attach.
 | `↑` / `↓`, `j` / `k`, mouse wheel | Scroll events |
 | `PgUp` / `PgDn`, `g` / `G` | Page, oldest, or live end |
 | `Enter` | Request details |
+| `↑` / `↓`, `k` / `j`, mouse wheel in clipped request details | Scroll the fields. `Home` and `End` jump to the first and last field. |
 | `f` | Requests in flight |
 | `e` / `m` | Trouble-only filter / upstream filter |
 | `b` | Show or hide background requests and aborts |
@@ -264,14 +265,26 @@ adds `--config` automatically must omit it for remote attach.
 | `T` | Color theme picker |
 | `?` / `Esc` | Help / close popup |
 
-`--event-columns time,route,tokens,decode` sets columns for one invocation (the
-`decode` column displays output decode throughput in `tok/s` for completed
-streams of at least 500ms and 2 output tokens; Gemini `:streamGenerateContent`
-uses a 3s settled threshold and shows multi-chunk 1s–3s streams with at least
-200ms active streaming outside the longest gap as dim `~tok/s`). The picker
-persists interactive choices in `portway.tui`. Narrow terminals reduce detail
-rather than truncating every field. Ctrl-C, SIGTERM and terminal closure restore
-the terminal. Quitting a viewer leaves the serving process alive.
+`--event-columns time,route,tokens,decode` sets columns for one invocation.
+The picker keeps the selected column visible and saves changes in `portway.tui`.
+The dashboard adjusts its layout to the terminal width. Ctrl-C, SIGTERM and
+terminal closure restore the terminal. Quitting a viewer leaves the serving
+process alive.
+
+The `decode` column divides the reported output tokens (including reasoning)
+by the time from the first to the last nonempty decoded upstream body chunk.
+The span includes chunks received during the disconnect grace period and ends
+before any final wait for EOF. A rate requires a completed, successful streaming
+POST, at least two output tokens, and a span of at least 500ms. Portway recognizes
+SSE and NDJSON responses, plus the JSON array returned by Gemini's
+`:streamGenerateContent`. Buffered replies, stored-response GETs, and records
+from versions that did not measure upstream chunk timing show no rate.
+
+Gemini model, Vertex endpoint, and Cloud Code generation streams need at least
+1s from the first to the last body chunk, with at least 200ms outside their
+single longest gap. Below 3s the rate carries a `~` because the provider may
+buffer output before the first body chunk. Portway measures TTFB when response
+headers arrive. At 3s or more the same gap requirement applies.
 
 `T` chooses the dashboard's colors: `terminal`, the sixteen colors of whatever
 theme the terminal already has, or one of the web console's palettes under the
@@ -375,11 +388,15 @@ same code, with these views and additions:
 | View | What it adds |
 | --- | --- |
 | Dashboard | Requests in flight, with their phase (upload, prefill, stream), age and progress; a slow prefill (over 30s) or a stalled stream (no bytes for 60s) is flagged. A console attached to another instance cannot see that instance's flights. |
-| Events | An aligned table with a header per field and each request's full method and path, where the terminal shortens known routes to fit; a field no event has filled yet takes no room. Downloads read like uploads: `down` is the answer decoded, `↓ wire` and `↓ saved` what the upstream hop carried and kept off the wire (behind a receiver, its download saving), `to agent` the leg to the agent when the agent asked for a coding, and `↓ gap` the longest silence after the first byte (see below). `tok/s` shows output decode throughput (`completion / download`) for completed streams of at least 500ms and 2 output tokens; Gemini `:streamGenerateContent` settles at 3s and shows multi-chunk 1s–3s streams (`download - max_gap >= 200ms`) as dim `~tok/s`. Drag the edge of a header to set a column's width; double-click it, or run "Reset column widths", to fit the content again. Widths are kept per browser. Search (`status:5xx`, `model:`, `upstream:`, `route:`, `is:cut`, `is:catalog`, `is:background`, `ttfb:>2s`, `gap:>20s`, `size:>1MB`, `tok:>50K`, `decode:>100`, `-word`, `"phrase"`), CSV and JSON export of the filtered lines, and older lines on request. Model catalog fetches (`GET …/models`), other 2xx non-turn background requests carrying no model or usage, and `INFO` `client_disconnect` logs on non-inference routes count in every total but are hidden by default; press `b` (or click `+bg`) or search `is:background` / `is:catalog` to show them. |
+| Events | An aligned table with a header per field and each request's full method and path, where the terminal shortens known routes to fit; a field no event has filled yet takes no room. Downloads read like uploads: `down` is the answer decoded, `↓ wire` and `↓ saved` what the upstream hop carried and kept off the wire (behind a receiver, its download saving), `to agent` the leg to the agent when the agent asked for a coding, and `↓ gap` the longest silence after the first byte (see below). `tok/s` shows output decode throughput over the upstream body chunks, using the same thresholds and approximate marker as the TUI. Drag the edge of a header to set a column's width; double-click it, or run "Reset column widths", to fit the content again. Widths are kept per browser. Search (`status:5xx`, `model:`, `upstream:`, `route:`, `is:cut`, `is:catalog`, `is:background`, `ttfb:>2s`, `gap:>20s`, `size:>1MB`, `tok:>50K`, `decode:>100`, `-word`, `"phrase"`), CSV and JSON export of the filtered lines, and older lines on request. Model catalog fetches (`GET …/models`), other 2xx non-turn background requests carrying no model or usage, and `INFO` `client_disconnect` logs on non-inference routes count in every total but are hidden by default; press `b` (or click `+bg`) or search `is:background` / `is:catalog` to show them. |
 | Usage | The terminal's usage screen, refreshed every 5s. |
 | History | `--report` for any window, per model, as tables with CSV, or as the exact text. |
 | Insights | ttfb percentiles and upload savings since the page opened, and each model's share. |
 | Appearance | 15 themes plus one that follows the OS, density, type and motion; kept per browser. |
+
+A bare numeric search such as `decode:100` matches rates of 100 tok/s or more.
+Use `decode:=100` for an exact match against the unrounded rate. Records without
+a rate do not match either expression.
 
 Reload rereads the configuration the way `--reload` does. Stop ends a live
 console's forwarder the way SIGTERM does, after listing the requests it would

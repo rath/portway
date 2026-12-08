@@ -5,15 +5,6 @@
 import { displayModel } from "./modelnames.js";
 import { human, humanCount, humanTime, humanTokRate, label, ratio, share, writeTokens } from "./format.js";
 
-/** Shortest download span that yields a meaningful streaming decode rate (`board::MIN_DECODE_SECS`). */
-export const MIN_DECODE_SECS = 0.5;
-/** Shortest download span for a settled Gemini `:streamGenerateContent` rate (`board::MIN_GEMINI_DECODE_SECS`). */
-export const MIN_GEMINI_DECODE_SECS = 3.0;
-/** Shortest download span for an approximate Gemini `:streamGenerateContent` rate (`board::MIN_GEMINI_APPROX_DECODE_SECS`). */
-export const MIN_GEMINI_APPROX_DECODE_SECS = 1.0;
-/** Minimum active streaming span (`download - max_gap`) for the approximate Gemini tier (`board::MIN_ACTIVE_STREAM_SECS`). */
-export const MIN_ACTIVE_STREAM_SECS = 0.2;
-
 /**
  * Every field a request line can carry, in draw order (tui::state::COLUMNS).
  * The notes describe the cells the page's table shows for each.
@@ -55,34 +46,9 @@ export function downWire(event) {
   return null;
 }
 
-/** Gemini/Cloud Code custom generation action (`board::generate_action`). */
-function generateAction(method, path) {
-  if (method !== "POST" || typeof path !== "string") return null;
-  const clean = path.split("?")[0];
-  const match = /(?:^|\/)(?:v1internal|models\/[^/]+):(generateContent|streamGenerateContent)$/.exec(clean);
-  return match ? match[1] : null;
-}
-
-/** Output decode throughput (`{ rate, approx }`), or null (`board::decode_rate`). */
+/** The server qualifies rates using the upstream stream clock. Older events omit this field. */
 export function decodeRate(event) {
-  if (!event.complete) return null;
-  const completion = event.usage?.completion;
-  if (typeof completion !== "number" || completion < 2) return null;
-  const download = event.download;
-  if (typeof download !== "number" || !Number.isFinite(download) || download < MIN_DECODE_SECS) return null;
-  const action = generateAction(event.method, event.path);
-  let approx = false;
-  if (action === "generateContent") return null;
-  if (action === "streamGenerateContent" && download < MIN_GEMINI_DECODE_SECS) {
-    if (download < MIN_GEMINI_APPROX_DECODE_SECS) return null;
-    const gap = event.max_gap;
-    if (typeof gap !== "number" || !Number.isFinite(gap) || gap < 0 || download - gap < MIN_ACTIVE_STREAM_SECS) {
-      return null;
-    }
-    approx = true;
-  }
-  const rate = completion / download;
-  return Number.isFinite(rate) ? { rate, approx } : null;
+  return event.decode ?? null;
 }
 
 /** The tone a status code is drawn in. */

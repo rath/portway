@@ -60,8 +60,7 @@ pub enum Column {
     /// The counts the engine reported for the answer. What the prefix cache
     /// read rides the prompt count in parentheses.
     Tokens,
-    /// Output decode speed (`completion / download`), in `tok/s`, when the
-    /// response streamed long enough to measure it.
+    /// Output tokens per second between the first and last upstream stream chunks.
     Decode,
 }
 
@@ -258,6 +257,8 @@ pub struct State {
     /// Rows the event pane last had room for; scrolling needs it.
     pub viewport: usize,
     pub detail: bool,
+    pub detail_scroll: Cell<usize>,
+    pub detail_scroll_max: Cell<usize>,
     pub help: bool,
     /// The column picker: which field is under the cursor while it is open.
     pub picker: bool,
@@ -362,6 +363,8 @@ impl State {
             top: 0,
             viewport: 1,
             detail: false,
+            detail_scroll: Cell::new(0),
+            detail_scroll_max: Cell::new(0),
             help: false,
             picker: false,
             picker_at: 0,
@@ -882,6 +885,15 @@ impl State {
                     .map(|entry| (entry, !self.follow && index == cursor))
             })
             .collect()
+    }
+
+    pub fn scroll_detail(&self, delta: isize) {
+        self.detail_scroll.set(
+            self.detail_scroll
+                .get()
+                .saturating_add_signed(delta)
+                .min(self.detail_scroll_max.get()),
+        );
     }
 
     /// The highlighted request, for the detail popup.

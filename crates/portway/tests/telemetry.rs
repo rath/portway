@@ -151,18 +151,142 @@ async fn the_counts_the_engine_reported_reach_the_record() {
     });
     fwd.post("/v1/chat/completions", chat_body("model-alpha"))
         .await;
-    assert_eq!(next_request().await.usage, expected, "a buffered answer");
+    let buffered = next_request().await;
+    assert_eq!(buffered.usage, expected, "a buffered answer");
+    assert!(buffered.stream_timing.is_none());
     fwd.post("/v1/chat/completions", chat_body("model-zeta"))
         .await;
     // The streamed reply carries no cache detail, and reports the thinking
     // beside the totals instead of under `completion_tokens_details`.
+    let streamed = next_request().await;
+    assert!(streamed.stream_timing.is_some());
     assert_eq!(
-        next_request().await.usage,
+        streamed.usage,
         expected.map(|usage| Usage {
             cached: None,
             ..usage
         }),
         "a streamed answer"
+    );
+}
+
+#[tokio::test]
+async fn only_streaming_generation_responses_get_an_upstream_clock() {
+    let _guard = sink().await;
+    let vertex = "/v1/projects/p/locations/l/endpoints/123:streamGenerateContent";
+    let buffered_vertex = "/v1/projects/p/locations/l/endpoints/123:generateContent";
+    const OBJECT: &[&str] = &[
+        r#"{"id":"stored","#,
+        r#""usage":{"prompt_tokens":20,"completion_tokens":120}}"#,
+    ];
+    const NDJSON: &[&str] = &[
+        "{\"text\":\"hello\"}\n",
+        "{\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n",
+    ];
+    const ARRAY: &[&str] = &[
+        " \n[{\"candidates\":[]},",
+        "{\"candidates\":[]},",
+        "{\"usageMetadata\":{\"promptTokenCount\":20,\"candidatesTokenCount\":120}}]",
+    ];
+    const SSE: &[&str] = &[
+        "data: {}\n\n",
+        "data: {\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n\n",
+    ];
+    for (method, path, mime, parts, measured) in [
+        (
+            "POST",
+            "/v1/chat/completions",
+            "application/json",
+            OBJECT,
+            false,
+        ),
+        (
+            "GET",
+            "/v1/responses/stored",
+            "text/event-stream",
+            SSE,
+            false,
+        ),
+        ("POST", buffered_vertex, "text/event-stream", SSE, false),
+        ("POST", vertex, "application/json", OBJECT, false),
+        (
+            "POST",
+            vertex,
+            "application/json; charset=UTF-8",
+            ARRAY,
+            true,
+        ),
+        (
+            "POST",
+            "/custom",
+            "Application/X-Ndjson; charset=utf-8",
+            NDJSON,
+            true,
+        ),
+    ] {
+        let reply = Reply::TimedChunks {
+            content_type: mime,
+            parts,
+            gap_ms: 600,
+        };
+        let up = upstream(Health::JsonBare, reply).await;
+        let fwd = common::single(&up.base, &[]).await;
+        let body = if method == "GET" {
+            Bytes::new()
+        } else {
+            Bytes::from_static(b"{}")
+        };
+        let response = fwd.send(method, path, &[], body).await;
+        assert_eq!(response.status, 200);
+        let record = next_request().await;
+        assert_eq!(record.usage.unwrap().completion, 120, "{record:?}");
+        assert!(record.download.unwrap() >= 0.5, "{record:?}");
+        assert_eq!(record.stream_timing.is_some(), measured, "{record:?}");
+        if measured {
+            let timing = record.stream_timing.unwrap();
+            assert!(timing.span >= 0.5 && timing.max_gap >= 0.5, "{record:?}");
+        }
+        #[cfg(any(feature = "tui", feature = "web"))]
+        {
+            let rate = portway::board::decode_rate(&record);
+            assert_eq!(rate.is_some(), measured, "{record:?}");
+            if path == vertex && measured {
+                assert!(rate.unwrap().approx);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_read_during_disconnect_grace_uses_the_whole_upstream_span() {
+    let _guard = sink().await;
+    let up = upstream(
+        Health::JsonBare,
+        Reply::TimedChunks {
+            content_type: "text/event-stream",
+            parts: &[
+                "data: first\n\n",
+                "data: second\n\n",
+                "data: {\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n\n",
+            ],
+            gap_ms: 650,
+        },
+    )
+    .await;
+    let fwd = common::single(&up.base, &[]).await;
+    fwd.read_then_abort("/v1/chat/completions", Bytes::from_static(b"{}"), 2)
+        .await;
+    let record = next_request().await;
+    assert!(record.complete);
+    assert_eq!(record.usage.unwrap().completion, 120);
+    let delivery = record.download.unwrap();
+    let stream = record.stream_timing.unwrap();
+    assert!(delivery >= 0.5, "{record:?}");
+    assert!(stream.span - delivery >= 0.5, "{record:?}");
+    #[cfg(any(feature = "tui", feature = "web"))]
+    assert_eq!(
+        portway::board::decode_rate(&record).unwrap().tok_s,
+        120.0 / stream.span
     );
 }
 
@@ -296,6 +420,7 @@ async fn antigravity_mount_records_model_wrapped_usage_and_quiet_startup_checks(
     );
 
     let turn = next_request().await;
+    assert!(turn.stream_timing.is_some());
     assert_eq!(turn.upstream, "agy");
     assert_eq!(turn.model, "gemini-4-neon-high");
     assert_eq!(turn.path, "/v1internal:streamGenerateContent");
@@ -454,6 +579,9 @@ async fn the_gap_ends_when_the_agent_does() {
         .await;
     let waited = next_request().await;
     assert!(waited.max_gap.unwrap() >= 0.9, "{waited:?}");
+    let stream = waited.stream_timing.unwrap();
+    assert_eq!(stream.span, 0.0, "only one upstream body chunk");
+    assert_eq!(stream.max_gap, 0.0);
 
     fwd.read_then_abort("/v1/chat/completions", chat_body("model-alpha"), 1)
         .await;
