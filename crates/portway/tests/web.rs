@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use common::{Health, Reply, free_port, upstream};
-use http::{Request, StatusCode};
+use http::{HeaderValue, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use portway::store::{DB_FILE, LOG_FILE};
@@ -151,8 +151,9 @@ impl Page {
         if let Some(cookie) = &self.cookie {
             builder = builder.header("cookie", cookie);
         }
+        // Preserve non-ASCII test headers so the console can reject them.
         for (name, value) in headers {
-            builder = builder.header(*name, *value);
+            builder = builder.header(*name, HeaderValue::from_bytes(value.as_bytes()).unwrap());
         }
         let request = builder
             .body(Full::new(Bytes::from(body.to_string())))
