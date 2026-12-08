@@ -50,6 +50,16 @@ export function humanCount(count) {
   return scaled < 100 ? `${fixedEven(scaled, 1)}${unit}` : `${fixedEven(scaled, 0)}${unit}`;
 }
 
+/** `logfmt::human_tok_rate`: `<0.1`, `4.6`, `41.7`, `140`, `1250`, `12.5K`, `125K`, `1.2M`. */
+export function humanTokRate(rate) {
+  if (!Number.isFinite(rate) || rate <= 0) return "-";
+  if (rate < 0.1) return "<0.1";
+  if (rate < 100) return fixedEven(rate, 1);
+  if (rate < 10000) return fixedEven(rate, 0);
+  const [scaled, unit] = rate < 1000000 ? [rate / 1000, "K"] : [rate / 1000000, "M"];
+  return scaled < 100 ? `${fixedEven(scaled, 1)}${unit}` : `${fixedEven(scaled, 0)}${unit}`;
+}
+
 /** `logfmt::span`: the largest unit the width divides into whole. */
 export function span(seconds) {
   const units = seconds < 2 * 86400

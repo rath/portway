@@ -535,6 +535,37 @@ pub fn is_quiet_event(event: &Event) -> bool {
     }
 }
 
+/// Shortest body-download span that yields a meaningful streaming decode rate.
+/// Below 500ms, single-packet bursts, short first-chunk buffering, and large
+/// buffered non-streaming JSON transfers distort `completion / download`.
+pub const MIN_DECODE_SECS: f64 = 0.5;
+
+/// Shortest body-download span for a settled Gemini/Cloud Code
+/// `:streamGenerateContent` decode rate. Those streams buffer the first
+/// thought-summary block (or a full function call) during `ttfb` before
+/// emitting the first SSE byte, so downloads shorter than this remain biased
+/// upward by the buffered first chunk.
+pub const MIN_GEMINI_DECODE_SECS: f64 = 3.0;
+
+/// Shortest body-download span for an approximate Gemini/Cloud Code
+/// `:streamGenerateContent` decode rate (`~tok/s`). Below 1s, first-chunk
+/// buffering routinely doubles or triples `completion / download`.
+pub const MIN_GEMINI_APPROX_DECODE_SECS: f64 = 1.0;
+
+/// Minimum active streaming span outside the single longest pause
+/// (`download - max_gap`) required for the approximate Gemini tier, rejecting
+/// two-chunk single-burst replies where almost every token arrived at once.
+pub const MIN_ACTIVE_STREAM_SECS: f64 = 0.2;
+
+/// Observed output decode throughput (`completion / download`, in tokens/sec).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecodeRate {
+    pub tok_s: f64,
+    /// True for short multi-chunk Gemini `:streamGenerateContent` streams where
+    /// server-side first-chunk buffering makes `tok_s` an upper-bound estimate.
+    pub approx: bool,
+}
+
 /// Google Cloud Code (`agy`) and Gemini/Vertex generation custom methods:
 /// `/v1internal:streamGenerateContent`, `/v1internal:generateContent`, or
 /// `.../models/<model>:streamGenerateContent` / `:generateContent`.
@@ -551,6 +582,52 @@ fn generate_action<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
     } else {
         None
     }
+}
+
+/// Observed output decode throughput (`completion / download`, in tokens per
+/// second) when the response streamed long enough to measure it honestly.
+///
+/// Requires a completed response, at least two output tokens (reasoning
+/// included; one token has no inter-token span), a route that is not
+/// explicitly buffered (`:generateContent`), and a finite download duration of
+/// at least [`MIN_DECODE_SECS`].
+///
+/// Gemini/Cloud Code `:streamGenerateContent` responses buffer the first chunk
+/// inside `ttfb`: downloads of at least [`MIN_GEMINI_DECODE_SECS`] are settled
+/// (`approx: false`), while downloads in
+/// `[MIN_GEMINI_APPROX_DECODE_SECS, MIN_GEMINI_DECODE_SECS)` are marked
+/// approximate (`approx: true`) only when `download - max_gap` is at least
+/// [`MIN_ACTIVE_STREAM_SECS`].
+pub fn decode_rate(record: &RequestRecord) -> Option<DecodeRate> {
+    if !record.complete {
+        return None;
+    }
+    let usage = record.usage?;
+    if usage.completion < 2 {
+        return None;
+    }
+    let download = record.download?;
+    if !download.is_finite() || download < MIN_DECODE_SECS {
+        return None;
+    }
+    let path = record.path.split('?').next().unwrap_or(&record.path);
+    let approx = match generate_action(&record.method, path) {
+        Some("generateContent") => return None,
+        Some("streamGenerateContent") if download < MIN_GEMINI_DECODE_SECS => {
+            if download < MIN_GEMINI_APPROX_DECODE_SECS {
+                return None;
+            }
+            let max_gap = record.max_gap?;
+            if !max_gap.is_finite() || max_gap < 0.0 || download - max_gap < MIN_ACTIVE_STREAM_SECS
+            {
+                return None;
+            }
+            true
+        }
+        _ => false,
+    };
+    let tok_s = usage.completion as f64 / download;
+    tok_s.is_finite().then_some(DecodeRate { tok_s, approx })
 }
 
 /// How a route is shown: one an agent's turns take as `POST ../messages` or
@@ -985,5 +1062,137 @@ mod tests {
         assert_eq!(board.totals.idle_conns, 1);
 
         server.abort();
+    }
+
+    #[test]
+    fn decode_rate_separates_settled_approximate_and_unmeasured_streams() {
+        use crate::usage::Usage;
+
+        let base = RequestRecord {
+            stamp: "12:00:00".into(),
+            upstream: "anthropic".into(),
+            model: "model-a".into(),
+            tier: None,
+            method: Method::POST,
+            path: "/anthropic/v1/messages".into(),
+            status: 200,
+            dns: None,
+            tcp: None,
+            tls: None,
+            body_len: 1000,
+            wire_len: 500,
+            coding: Coding::Zstd,
+            upload: Some(0.01),
+            ttfb: 1.2,
+            received: 4000,
+            received_wire: 1000,
+            received_agent: 0,
+            upstream_encoding: "zstd".into(),
+            agent_encoding: None,
+            download: Some(1.5),
+            max_gap: Some(0.2),
+            complete: true,
+            usage: Some(Usage {
+                prompt: 10_000,
+                completion: 300,
+                ..Usage::default()
+            }),
+            flight: None,
+        };
+        let settled = decode_rate(&base).unwrap();
+        assert!(!settled.approx);
+        assert!((settled.tok_s - 200.0).abs() < 1e-9);
+
+        // Exactly at the 500ms floor counts; anything below it is omitted.
+        let mut at_floor = base.clone();
+        at_floor.download = Some(MIN_DECODE_SECS);
+        at_floor.usage.as_mut().unwrap().completion = 75;
+        let floor = decode_rate(&at_floor).unwrap();
+        assert!(!floor.approx);
+        assert!((floor.tok_s - 150.0).abs() < 1e-9);
+
+        let mut burst = base.clone();
+        burst.download = Some(0.499);
+        assert_eq!(decode_rate(&burst), None);
+
+        // Missing or non-finite download duration.
+        for bad_dl in [
+            None,
+            Some(0.0),
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            let mut r = base.clone();
+            r.download = bad_dl;
+            assert_eq!(decode_rate(&r), None, "{bad_dl:?}");
+        }
+
+        // Cut responses, missing usage, and 0- or 1-token outputs are unmeasured.
+        let mut cut = base.clone();
+        cut.complete = false;
+        assert_eq!(decode_rate(&cut), None);
+
+        let mut no_usage = base.clone();
+        no_usage.usage = None;
+        assert_eq!(decode_rate(&no_usage), None);
+
+        for count in [0, 1] {
+            let mut tiny = base.clone();
+            tiny.usage.as_mut().unwrap().completion = count;
+            assert_eq!(decode_rate(&tiny), None, "completion={count}");
+        }
+
+        // Explicitly non-streaming Gemini/Cloud Code `:generateContent` RPCs
+        // hide decode inside TTFB.
+        for path in [
+            "/v1internal:generateContent",
+            "/agy/v1internal:generateContent?alt=json",
+            "/v1beta/models/model-a:generateContent",
+        ] {
+            let mut buffered = base.clone();
+            buffered.path = path.into();
+            buffered.download = Some(10.0);
+            assert_eq!(decode_rate(&buffered), None, "{path}");
+        }
+
+        // Gemini `:streamGenerateContent`: below 1s is omitted; 1s..3s is
+        // approximate only when active streaming (`download - max_gap`) is at
+        // least 200ms; 3s+ is settled even without a multi-chunk gap split.
+        for path in [
+            "/v1internal:streamGenerateContent?alt=sse",
+            "/v1beta/models/model-a:streamGenerateContent?alt=sse",
+        ] {
+            let mut gemini = base.clone();
+            gemini.path = path.into();
+
+            gemini.download = Some(0.99);
+            gemini.max_gap = Some(0.3);
+            assert_eq!(decode_rate(&gemini), None, "{path} <1s");
+
+            // Single-burst 1.5s response (download - max_gap = 0.05s < 0.2s) is omitted.
+            gemini.download = Some(1.5);
+            gemini.max_gap = Some(1.45);
+            assert_eq!(decode_rate(&gemini), None, "{path} single burst");
+
+            // Missing or invalid max_gap cannot prove multi-chunk streaming.
+            for bad_gap in [None, Some(-0.1), Some(f64::NAN), Some(f64::INFINITY)] {
+                gemini.max_gap = bad_gap;
+                assert_eq!(decode_rate(&gemini), None, "{path} {bad_gap:?}");
+            }
+
+            // Multi-chunk 1.5s response (download - max_gap = 0.5s >= 0.2s) is approximate.
+            gemini.max_gap = Some(1.0);
+            let approx = decode_rate(&gemini).unwrap();
+            assert!(approx.approx, "{path} approx");
+            assert!((approx.tok_s - 200.0).abs() < 1e-9);
+
+            // At 3s+, the rate is settled even if max_gap is absent.
+            gemini.download = Some(MIN_GEMINI_DECODE_SECS);
+            gemini.max_gap = None;
+            let exact = decode_rate(&gemini).unwrap();
+            assert!(!exact.approx, "{path} settled");
+            assert!((exact.tok_s - 100.0).abs() < 1e-9);
+        }
     }
 }

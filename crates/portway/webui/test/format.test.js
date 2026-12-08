@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  dollars, fixedEven, human, humanCount, humanTime, label, percent, ratio, share, span, uptime,
+  dollars, fixedEven, human, humanCount, humanTime, humanTokRate, label, percent, ratio, share, span, uptime,
 } from "../static/js/format.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/format.json", import.meta.url), "utf8"));
@@ -12,6 +12,7 @@ const cases = {
   human: (input) => human(input),
   human_time: (input) => humanTime(input),
   human_count: (input) => humanCount(input),
+  human_tok_rate: (input) => humanTokRate(input),
   span: (input) => span(input),
   uptime: (input) => uptime(input),
   ratio: ([raw, wire]) => ratio(raw, wire),

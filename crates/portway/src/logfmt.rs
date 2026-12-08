@@ -352,6 +352,37 @@ pub fn human_count(count: u64) -> String {
     }
 }
 
+/// Output decode throughput as a compact number for a `tok/s` readout:
+/// `<0.1`, `4.6`, `41.7`, `140`, `1250`, `12.5K`, `125K`, `1.2M`.
+///
+/// Keeps one decimal below 100 where tenths distinguish real decode speeds,
+/// whole numbers up to 10K (matching `human_count`), and `K`/`M` scaling above
+/// that. Non-positive or non-finite values read as `-`.
+pub fn human_tok_rate(rate: f64) -> String {
+    if !rate.is_finite() || rate <= 0.0 {
+        return "-".to_string();
+    }
+    if rate < 0.1 {
+        return "<0.1".to_string();
+    }
+    if rate < 100.0 {
+        return format!("{rate:.1}");
+    }
+    if rate < 10_000.0 {
+        return format!("{rate:.0}");
+    }
+    let (scaled, unit) = if rate < 1_000_000.0 {
+        (rate / 1_000.0, "K")
+    } else {
+        (rate / 1_000_000.0, "M")
+    };
+    if scaled < 100.0 {
+        format!("{scaled:.1}{unit}")
+    } else {
+        format!("{scaled:.0}{unit}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +416,27 @@ mod tests {
         let ts = 1_700_000_000.5;
         let datetime = datetime(ts);
         assert_eq!(clock(ts), datetime[datetime.len() - 8..]);
+    }
+
+    #[test]
+    fn human_tok_rate_scales_cleanly_across_speeds() {
+        assert_eq!(human_tok_rate(0.0), "-");
+        assert_eq!(human_tok_rate(-5.0), "-");
+        assert_eq!(human_tok_rate(f64::NAN), "-");
+        assert_eq!(human_tok_rate(f64::INFINITY), "-");
+        assert_eq!(human_tok_rate(0.04), "<0.1");
+        assert_eq!(human_tok_rate(0.099), "<0.1");
+        assert_eq!(human_tok_rate(0.1), "0.1");
+        assert_eq!(human_tok_rate(4.6), "4.6");
+        assert_eq!(human_tok_rate(41.73), "41.7");
+        assert_eq!(human_tok_rate(99.94), "99.9");
+        assert_eq!(human_tok_rate(100.0), "100");
+        assert_eq!(human_tok_rate(139.8), "140");
+        assert_eq!(human_tok_rate(1250.4), "1250");
+        assert_eq!(human_tok_rate(9999.4), "9999");
+        assert_eq!(human_tok_rate(10_000.0), "10.0K");
+        assert_eq!(human_tok_rate(12_540.0), "12.5K");
+        assert_eq!(human_tok_rate(125_000.0), "125K");
+        assert_eq!(human_tok_rate(1_250_000.0), "1.2M");
     }
 }
