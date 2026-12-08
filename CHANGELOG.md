@@ -7,6 +7,16 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Display output decode throughput (`tok/s`, computed as `completion / download`
+  for completed streams of at least 500ms and 2 output tokens, excluding
+  non-streaming `:generateContent` RPCs; Gemini `:streamGenerateContent`
+  settles at 3s and marks multi-chunk 1s–3s streams with at least 200ms active
+  streaming outside the longest gap as dim `~tok/s`) as a toggleable `decode`
+  column in the TUI and web console event lists, in request detail views, and
+  in the web console's event table (`tok/s`) and search filter (`decode:`).
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
