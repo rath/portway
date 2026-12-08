@@ -60,10 +60,13 @@ pub enum Column {
     /// The counts the engine reported for the answer. What the prefix cache
     /// read rides the prompt count in parentheses.
     Tokens,
+    /// Output decode speed (`completion / download`), in `tok/s`, when the
+    /// response streamed long enough to measure it.
+    Decode,
 }
 
 /// Every column, in draw order.
-pub const COLUMNS: [Column; 9] = [
+pub const COLUMNS: [Column; 10] = [
     Column::Time,
     Column::Status,
     Column::Cut,
@@ -73,6 +76,7 @@ pub const COLUMNS: [Column; 9] = [
     Column::Ttfb,
     Column::Down,
     Column::Tokens,
+    Column::Decode,
 ];
 
 impl Column {
@@ -87,6 +91,7 @@ impl Column {
             Column::Ttfb => "ttfb",
             Column::Down => "down",
             Column::Tokens => "tokens",
+            Column::Decode => "decode",
         }
     }
 
@@ -102,6 +107,7 @@ impl Column {
             Column::Ttfb => "first byte of the answer",
             Column::Down => "decoded → wire, ratio, download time",
             Column::Tokens => "in (% cached) → out, what the engine counted",
+            Column::Decode => "output decode speed (tok/s)",
         }
     }
 
@@ -117,7 +123,7 @@ pub struct Columns(u16);
 
 impl Columns {
     /// Every field: what a line carries until something says otherwise.
-    pub const ALL: Columns = Columns(0b1_1111_1111);
+    pub const ALL: Columns = Columns((1 << COLUMNS.len()) - 1);
 
     pub fn contains(self, column: Column) -> bool {
         self.0 & (1 << column as u16) != 0
@@ -1113,12 +1119,13 @@ mod tests {
     #[test]
     fn a_column_set_round_trips_through_its_names() {
         assert_eq!(Columns::ALL.names().split(',').count(), COLUMNS.len());
-        let some = Columns::parse(" time , route,tokens ").unwrap();
+        let some = Columns::parse(" time , route,tokens,decode ").unwrap();
         assert!(some.contains(Column::Time));
         assert!(some.contains(Column::Route));
         assert!(some.contains(Column::Tokens));
+        assert!(some.contains(Column::Decode));
         assert!(!some.contains(Column::Status));
-        assert_eq!(some.names(), "time,route,tokens");
+        assert_eq!(some.names(), "time,route,tokens,decode");
         assert_eq!(Columns::parse(&some.names()).unwrap(), some);
 
         let err = Columns::parse("time,uri").unwrap_err();

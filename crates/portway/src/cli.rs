@@ -304,7 +304,7 @@ mod tests {
                 "--data-dir",
                 "/tmp/viewer",
                 "--event-columns",
-                "time,model"
+                "time,model,decode"
             ])
             .is_ok()
         );

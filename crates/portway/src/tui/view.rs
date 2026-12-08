@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, 
 use crate::board::{self, compression_status};
 use crate::flights::{FlightView, Phase};
 use crate::forwarder::Coding;
-use crate::logfmt::{self, Level, human, human_count, human_time};
+use crate::logfmt::{self, Level, human, human_count, human_time, human_tok_rate};
 use crate::spend;
 use crate::telemetry::RequestRecord;
 use crate::tui::chart::TwoToneBars;
@@ -1898,6 +1898,18 @@ fn request_line(
                     Style::default().fg(t.wire),
                 ));
             }
+            Column::Decode => {
+                let Some(rate) = board::decode_rate(record) else {
+                    continue;
+                };
+                let (label, shade) = if rate.approx {
+                    (format!("~{}", human_tok_rate(rate.tok_s)), t.dim)
+                } else {
+                    (human_tok_rate(rate.tok_s), t.good)
+                };
+                line.word(Span::styled(label, Style::default().fg(shade)));
+                line.word(Span::styled("tok/s", Style::default().fg(t.dim)));
+            }
         }
     }
     Line::from(line.spans)
@@ -2245,6 +2257,19 @@ fn detail_lines(t: &Theme, record: &RequestRecord, aliases: &ModelAliases) -> Ve
                         .unwrap_or_default(),
                 ),
             },
+        ),
+        field(
+            t,
+            "decode",
+            board::decode_rate(record)
+                .map(|rate| {
+                    if rate.approx {
+                        format!("~{} tok/s (short stream)", human_tok_rate(rate.tok_s))
+                    } else {
+                        format!("{} tok/s", human_tok_rate(rate.tok_s))
+                    }
+                })
+                .unwrap_or_else(|| "not measured".to_string()),
         ),
         field(
             t,
@@ -2937,6 +2962,104 @@ mod tests {
                     && line.trim_end().ends_with(" 0")),
             "{popup:#?}"
         );
+        // The shared fixture's 18ms download is below the 500ms streaming floor.
+        assert_eq!(field_text(&counted, "decode"), "not measured");
+
+        // A streamed answer lasting at least 500ms shows its decode throughput
+        // on the line (in good + dim) and in the detail popup, and can also be
+        // shown without the wider tokens column.
+        let mut streamed = counted.clone();
+        streamed.download = Some(7.5);
+        let line = request_line(&TERMINAL, &streamed, Columns::ALL, &ModelAliases::new());
+        let plain = text(&line);
+        assert!(
+            plain.ends_with(" tok 18.2K(99% cached)→891 119 tok/s"),
+            "{plain}"
+        );
+        let n = line.spans.len();
+        assert_eq!(line.spans[n - 3].content, "119");
+        assert_eq!(line.spans[n - 3].style.fg, Some(TERMINAL.good));
+        assert_eq!(line.spans[n - 1].content, "tok/s");
+        assert_eq!(line.spans[n - 1].style.fg, Some(TERMINAL.dim));
+        assert_eq!(field_text(&streamed, "decode"), "119 tok/s");
+
+        assert_eq!(
+            text(&request_line(
+                &TERMINAL,
+                &streamed,
+                Columns::parse("time,decode").unwrap(),
+                &ModelAliases::new()
+            )),
+            "23:41:02 119 tok/s"
+        );
+        assert_eq!(
+            text(&request_line(
+                &TERMINAL,
+                &streamed,
+                Columns::parse("time,tokens").unwrap(),
+                &ModelAliases::new()
+            )),
+            "23:41:02 tok 18.2K(99% cached)→891"
+        );
+
+        // Non-streaming `:generateContent` hides decode speed. Gemini
+        // `:streamGenerateContent` omits `<1s` and single-burst `1s..3s`
+        // responses, shows multi-chunk `1s..3s` as dim `~tok/s`, and marks
+        // `3s+` settled in `good`.
+        let mut buffered = streamed.clone();
+        buffered.path = "/v1internal:generateContent".into();
+        let buffered_line = text(&request_line(
+            &TERMINAL,
+            &buffered,
+            Columns::ALL,
+            &ModelAliases::new(),
+        ));
+        assert!(!buffered_line.contains("tok/s"), "{buffered_line}");
+        assert_eq!(field_text(&buffered, "decode"), "not measured");
+
+        let mut gemini = streamed;
+        gemini.path = "/v1internal:streamGenerateContent?alt=sse".into();
+        gemini.download = Some(0.9);
+        gemini.max_gap = Some(0.4);
+        let too_short = text(&request_line(
+            &TERMINAL,
+            &gemini,
+            Columns::ALL,
+            &ModelAliases::new(),
+        ));
+        assert!(!too_short.contains("tok/s"), "{too_short}");
+        assert_eq!(field_text(&gemini, "decode"), "not measured");
+
+        gemini.download = Some(1.5);
+        gemini.max_gap = Some(1.45);
+        let single_burst = text(&request_line(
+            &TERMINAL,
+            &gemini,
+            Columns::ALL,
+            &ModelAliases::new(),
+        ));
+        assert!(!single_burst.contains("tok/s"), "{single_burst}");
+        assert_eq!(field_text(&gemini, "decode"), "not measured");
+
+        gemini.max_gap = Some(0.6);
+        let approx_line = request_line(&TERMINAL, &gemini, Columns::ALL, &ModelAliases::new());
+        let approx_plain = text(&approx_line);
+        assert!(approx_plain.ends_with(" ~594 tok/s"), "{approx_plain}");
+        let an = approx_line.spans.len();
+        assert_eq!(approx_line.spans[an - 3].content, "~594");
+        assert_eq!(approx_line.spans[an - 3].style.fg, Some(TERMINAL.dim));
+        assert_eq!(approx_line.spans[an - 1].content, "tok/s");
+        assert_eq!(approx_line.spans[an - 1].style.fg, Some(TERMINAL.dim));
+        assert_eq!(field_text(&gemini, "decode"), "~594 tok/s (short stream)");
+
+        gemini.download = Some(5.0);
+        let long_line = request_line(&TERMINAL, &gemini, Columns::ALL, &ModelAliases::new());
+        let long_plain = text(&long_line);
+        assert!(long_plain.ends_with(" 178 tok/s"), "{long_plain}");
+        let ln = long_line.spans.len();
+        assert_eq!(long_line.spans[ln - 3].content, "178");
+        assert_eq!(long_line.spans[ln - 3].style.fg, Some(TERMINAL.good));
+        assert_eq!(field_text(&gemini, "decode"), "178 tok/s");
     }
 
     #[test]
@@ -3930,6 +4053,12 @@ mod tests {
         }
         for case in cases("human_count") {
             assert_eq!(logfmt::human_count(case[0].as_u64().unwrap()), text(&case));
+        }
+        for case in cases("human_tok_rate") {
+            assert_eq!(
+                logfmt::human_tok_rate(case[0].as_f64().unwrap()),
+                text(&case)
+            );
         }
         for case in cases("span") {
             let seconds = Duration::from_secs(case[0].as_u64().unwrap());
