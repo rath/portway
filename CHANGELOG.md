@@ -7,6 +7,8 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
 ### Added
 
 - Show output decode throughput in the TUI and web console with the `decode`
@@ -24,6 +26,7 @@ version may contain breaking changes.
   on every line. The `tokens` column moves to the end of the line and shows
   input and output counts, the cached share, and cache writes in separate
   cells. The event pane shows one request line fewer.
+- Update locked builds to `http` 1.6.0, `rustls` 0.23.48, and `sha2` 0.11.3.
 
 ### Fixed
 
@@ -610,7 +613,8 @@ The first public release.
   FAQ; the request compression protocol; a security policy; and contribution
   guidelines.
 
-[Unreleased]: https://github.com/rath/portway/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/rath/portway/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/rath/portway/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rath/portway/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rath/portway/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/rath/portway/compare/v0.4.3...v0.4.4
