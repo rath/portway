@@ -95,7 +95,7 @@ pub enum Reply {
     UsageStreamLingers(u64),
     /// A response delivered in separate body frames at a fixed interval.
     TimedChunks {
-        content_type: &'static str,
+        content_type: Option<&'static str>,
         parts: &'static [&'static str],
         gap_ms: u64,
     },
@@ -464,16 +464,17 @@ async fn respond(
             content_type,
             parts,
             gap_ms,
-        } => Response::builder()
-            .header("content-type", content_type)
-            .body(
-                stream::Chunks::new(
-                    parts.iter().map(|part| part.as_bytes().to_vec()).collect(),
-                    std::time::Duration::from_millis(gap_ms),
-                )
-                .boxed(),
-            )
-            .unwrap(),
+        } => {
+            let mut response = Response::builder();
+            if let Some(mime) = content_type {
+                response = response.header("content-type", mime);
+            }
+            let chunks = stream::Chunks::new(
+                parts.iter().map(|part| part.as_bytes().to_vec()).collect(),
+                std::time::Duration::from_millis(gap_ms),
+            );
+            response.body(chunks.boxed()).unwrap()
+        }
         Reply::CacheWriteJson => Response::builder()
             .status(200)
             .header("content-type", "application/json")

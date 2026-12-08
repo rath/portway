@@ -176,7 +176,7 @@ async fn only_streaming_generation_responses_get_an_upstream_clock() {
     let vertex = "/v1/projects/p/locations/l/endpoints/123:streamGenerateContent";
     let buffered_vertex = "/v1/projects/p/locations/l/endpoints/123:generateContent";
     const OBJECT: &[&str] = &[
-        r#"{"id":"stored","#,
+        r#"{"id":"stored","text":"event: response.completed\ndata: {}","#,
         r#""usage":{"prompt_tokens":20,"completion_tokens":120}}"#,
     ];
     const NDJSON: &[&str] = &[
@@ -192,34 +192,51 @@ async fn only_streaming_generation_responses_get_an_upstream_clock() {
         "data: {}\n\n",
         "data: {\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n\n",
     ];
+    // The Codex Responses route can send named SSE events without Content-Type.
+    // Both SSE field names can cross decoded body frames.
+    const CODEX: &[&str] = &[
+        "ev",
+        "ent: response.created\r\nda",
+        "ta: {}\r\n\r\nevent: response.completed\r\ndata: {\"response\":{\"usage\":{\"input_tokens\":20,\"output_tokens\":120}}}\r\n\r\n",
+    ];
     for (method, path, mime, parts, measured) in [
+        ("POST", "/responses", None, CODEX, true),
+        ("POST", "/responses", Some("application/json"), SSE, true),
+        ("POST", "/responses", None, OBJECT, false),
+        ("GET", "/responses/stored", None, CODEX, false),
         (
             "POST",
             "/v1/chat/completions",
-            "application/json",
+            Some("application/json"),
             OBJECT,
             false,
         ),
         (
             "GET",
             "/v1/responses/stored",
-            "text/event-stream",
+            Some("text/event-stream"),
             SSE,
             false,
         ),
-        ("POST", buffered_vertex, "text/event-stream", SSE, false),
-        ("POST", vertex, "application/json", OBJECT, false),
+        (
+            "POST",
+            buffered_vertex,
+            Some("text/event-stream"),
+            SSE,
+            false,
+        ),
+        ("POST", vertex, Some("application/json"), OBJECT, false),
         (
             "POST",
             vertex,
-            "application/json; charset=UTF-8",
+            Some("application/json; charset=UTF-8"),
             ARRAY,
             true,
         ),
         (
             "POST",
             "/custom",
-            "Application/X-Ndjson; charset=utf-8",
+            Some("Application/X-Ndjson; charset=utf-8"),
             NDJSON,
             true,
         ),
@@ -238,6 +255,14 @@ async fn only_streaming_generation_responses_get_an_upstream_clock() {
         };
         let response = fwd.send(method, path, &[], body).await;
         assert_eq!(response.status, 200);
+        assert_eq!(response.body.as_ref(), parts.concat().as_bytes());
+        assert_eq!(
+            response
+                .headers
+                .get("content-type")
+                .map(|h| h.to_str().unwrap()),
+            mime
+        );
         let record = next_request().await;
         assert_eq!(record.usage.unwrap().completion, 120, "{record:?}");
         assert!(record.download.unwrap() >= 0.5, "{record:?}");
@@ -263,7 +288,7 @@ async fn usage_read_during_disconnect_grace_uses_the_whole_upstream_span() {
     let up = upstream(
         Health::JsonBare,
         Reply::TimedChunks {
-            content_type: "text/event-stream",
+            content_type: None,
             parts: &[
                 "data: first\n\n",
                 "data: second\n\n",

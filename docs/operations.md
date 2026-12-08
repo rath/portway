@@ -277,7 +277,9 @@ The span includes chunks received during the disconnect grace period and ends
 before any final wait for EOF. A rate requires a completed, successful streaming
 POST, at least two output tokens, and a span of at least 500ms. Portway recognizes
 SSE and NDJSON responses, plus the JSON array returned by Gemini's
-`:streamGenerateContent`. Buffered replies, stored-response GETs, and records
+`:streamGenerateContent`. When the content type is missing or mislabeled,
+as on some Codex responses, Portway also recognizes SSE by its data fields.
+Buffered replies, stored-response GETs, and records
 from versions that did not measure upstream chunk timing show no rate.
 
 Gemini model, Vertex endpoint, and Cloud Code generation streams need at least

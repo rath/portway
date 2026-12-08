@@ -18,6 +18,8 @@ version may contain breaking changes.
 
 ### Fixed
 
+- Restore decode throughput for Codex Responses streams that omit
+  `Content-Type` by recognizing SSE data fields in the decoded body.
 - Update `pin-project-lite` to 0.2.19 in locked builds. This release fixes
   pinning checks in the macro and clears Cargo's warning about version 0.2.17.
 

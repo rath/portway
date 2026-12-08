@@ -43,13 +43,25 @@ const GRACE: Duration = Duration::from_secs(2);
 /// Decoded bytes: a trailing `data: [DONE]` or usage chunk, not a generation.
 const GRACE_BYTES: u64 = 1 << 10;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamFormat {
     Other,
     Streaming,
-    /// Gemini's default streaming representation is a JSON array. Check the
-    /// first non-whitespace byte so a buffered JSON object never qualifies.
-    CheckGeminiArray,
+    /// Codex can omit Content-Type on SSE. Gemini can send a JSON array.
+    CheckBody {
+        gemini_array: bool,
+        prefix: BodyPrefix,
+    },
+}
+
+enum BodyPrefix {
+    Start,
+    /// A field name or a UTF-8 BOM can cross a decoded chunk boundary.
+    Matching {
+        name: &'static [u8],
+        seen: usize,
+    },
+    /// Ignore metadata and lines starting with horizontal whitespace.
+    SkipLine,
 }
 
 impl StreamFormat {
@@ -76,10 +88,75 @@ impl StreamFormat {
         .any(|kind| media_type.eq_ignore_ascii_case(kind))
         {
             Self::Streaming
-        } else if action == Some("streamGenerateContent") {
-            Self::CheckGeminiArray
         } else {
-            Self::Other
+            Self::CheckBody {
+                gemini_array: action == Some("streamGenerateContent"),
+                prefix: BodyPrefix::Start,
+            }
+        }
+    }
+
+    /// Look only at the start of the body. An SSE data field must start a
+    /// line, possibly after metadata. A JSON object is decided at its first
+    /// brace, so field names or generated text inside it cannot match.
+    fn observe(&mut self, data: &[u8]) {
+        let Self::CheckBody {
+            gemini_array,
+            prefix,
+        } = self
+        else {
+            return;
+        };
+        if *gemini_array && let Some(&first) = data.iter().find(|b| !b.is_ascii_whitespace()) {
+            if first == b'[' {
+                *self = Self::Streaming;
+                return;
+            }
+            *gemini_array = false;
+        }
+        for &byte in data {
+            match prefix {
+                BodyPrefix::Start => {
+                    let name: &'static [u8] = match byte {
+                        b'\r' | b'\n' => continue,
+                        0xef => b"\xef\xbb\xbf",
+                        b'd' => b"data:",
+                        b'e' => b"event:",
+                        b'i' => b"id:",
+                        b'r' => b"retry:",
+                        b':' | b' ' | b'\t' => {
+                            *prefix = BodyPrefix::SkipLine;
+                            continue;
+                        }
+                        _ => {
+                            *self = Self::Other;
+                            return;
+                        }
+                    };
+                    *prefix = BodyPrefix::Matching { name, seen: 1 };
+                }
+                BodyPrefix::Matching { name, seen } => {
+                    if byte != name[*seen] {
+                        *self = Self::Other;
+                        return;
+                    }
+                    *seen += 1;
+                    if *seen == name.len() {
+                        match *name {
+                            b"data:" => {
+                                *self = Self::Streaming;
+                                return;
+                            }
+                            b"\xef\xbb\xbf" => *prefix = BodyPrefix::Start,
+                            _ => *prefix = BodyPrefix::SkipLine,
+                        }
+                    }
+                }
+                BodyPrefix::SkipLine if matches!(byte, b'\r' | b'\n') => {
+                    *prefix = BodyPrefix::Start
+                }
+                BodyPrefix::SkipLine => {}
+            }
         }
     }
 }
@@ -257,7 +334,7 @@ impl RequestLog {
             agent_encoding: self.agent_coding.map(str::to_owned),
             download: self.delivery.map(|timing| timing.span),
             max_gap: self.delivery.map(|timing| timing.max_gap),
-            stream_timing: if self.format == StreamFormat::Streaming
+            stream_timing: if matches!(self.format, StreamFormat::Streaming)
                 && self.complete
                 && self.usage.is_some()
             {
@@ -297,15 +374,7 @@ impl RequestLog {
         self.stats
             .down_bytes
             .fetch_add(data.len() as u64, Ordering::Relaxed);
-        if self.format == StreamFormat::CheckGeminiArray
-            && let Some(&first) = data.iter().find(|b| !b.is_ascii_whitespace())
-        {
-            self.format = if first == b'[' {
-                StreamFormat::Streaming
-            } else {
-                StreamFormat::Other
-            };
-        }
+        self.format.observe(data);
     }
 
     fn timing_until(&self, end: Instant) -> Option<StreamTiming> {
@@ -732,6 +801,38 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[test]
+    fn headerless_sse_recognition_survives_every_prefix_split() {
+        let cases: &[(&[u8], bool)] = &[
+            (b"data: {}\n\n", true),
+            (
+                b"\xef\xbb\xbf: keepalive\r\nid: 7\rretry: 1500\nevent: response.created\r\ndata: {}\r\n\r\n",
+                true,
+            ),
+            (b"event: data: {}\r\n: data: {}\r\nid: data: {}\n\n", false),
+            (b" data: {}\n\n", false),
+            (b"{\"message\":\"data: streaming\"}", false),
+            (b"[{\"data\": 1}, {\"data\": 2}]", false),
+        ];
+        for &(body, streaming) in cases {
+            for split in 0..=body.len() {
+                let mut format = StreamFormat::from_response(
+                    &Method::POST,
+                    "/responses",
+                    200,
+                    &HeaderMap::new(),
+                );
+                format.observe(&body[..split]);
+                format.observe(&body[split..]);
+                assert_eq!(
+                    matches!(format, StreamFormat::Streaming),
+                    streaming,
+                    "body={body:?}, split={split}"
+                );
+            }
+        }
+    }
 
     /// What the sink saw per record: flights still registered, and the id.
     type Seen = Arc<Mutex<Vec<(usize, Option<u64>)>>>;
