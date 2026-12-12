@@ -33,6 +33,8 @@ export class UsageView {
   hide() {
     clearInterval(this.timer);
     this.timer = 0;
+    // Invalidate a pending response even if we return to the same range.
+    this.loading = null;
   }
 
   step(delta) {
@@ -61,6 +63,7 @@ export class UsageView {
       this.error = null;
     } catch (err) {
       if (this.loading !== request) return;
+      this.table = null;
       this.error = err.message;
       if (err.status === 401) {
         this.hide();

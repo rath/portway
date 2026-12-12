@@ -26,11 +26,16 @@ export class HistoryView {
     else this.render();
   }
 
-  hide() {}
+  hide() {
+    // A response from a previous visit must not expire a new session.
+    this.request++;
+  }
 
   async load() {
     const request = ++this.request;
     this.error = null;
+    // The controls (including Copy) already refer to the new selection.
+    this.report = null;
     this.renderControls("reading…");
     try {
       const report = await this.ctx.api.report(this.since, this.model, true);
@@ -42,7 +47,6 @@ export class HistoryView {
       }
     } catch (err) {
       if (request !== this.request) return;
-      this.report = null;
       this.error = err.message;
       if (err.status === 401) this.ctx.expired();
     }
