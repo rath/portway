@@ -408,10 +408,10 @@ fn totals(aggregates: &[Aggregate]) -> Aggregate {
 /// `-` for nothing sent, else the whole percent the wire kept off; never
 /// negative, since zstd can round an incompressible body up.
 fn percent_saved(raw: i64, wire: i64) -> String {
-    if raw <= 0 {
+    if raw <= 0 || wire <= 0 {
         "-".to_string()
     } else {
-        let saved = (i128::from(raw) - i128::from(wire.max(0))).max(0);
+        let saved = (i128::from(raw) - i128::from(wire)).max(0);
         format!("{}%", saved * 100 / i128::from(raw))
     }
 }
@@ -734,6 +734,13 @@ mod tests {
             .unwrap();
         store.shutdown();
         dir
+    }
+
+    #[test]
+    fn an_unsent_body_has_no_compression_saving() {
+        assert_eq!(percent_saved(1_024, 0), "-");
+        assert_eq!(percent_saved(1_024, 1), "99%");
+        assert_eq!(percent_saved(1_024, 1_025), "0%");
     }
 
     #[test]

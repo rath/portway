@@ -21,25 +21,21 @@ fn saved_percent(raw: u64, wire: u64) -> u64 {
 
 pub fn render(record: &RequestRecord) -> String {
     let agent_coding = record.agent_encoding.as_deref();
-    let up = match record.coding.name() {
+    let coding = match record.coding.name() {
+        _ if record.body_len > 0 && record.wire_len == 0 => "(not sent)".to_string(),
         Some(name) if record.body_len > 0 => {
             let saved = saved_percent(record.body_len, record.wire_len);
-            format!(
-                "{} {} -> {} {}",
-                logfmt::c(DIM, "up"),
-                logfmt::c(CYAN, &logfmt::human(record.body_len)),
-                logfmt::c(CYAN, &logfmt::human(record.wire_len)),
-                logfmt::c(DIM, &format!("({name}, -{saved}%)")),
-            )
+            format!("({name}, -{saved}%)")
         }
-        _ => format!(
-            "{} {} -> {} {}",
-            logfmt::c(DIM, "up"),
-            logfmt::c(CYAN, &logfmt::human(record.body_len)),
-            logfmt::c(CYAN, &logfmt::human(record.wire_len)),
-            logfmt::c(DIM, "(identity)"),
-        ),
+        _ => "(identity)".to_string(),
     };
+    let up = format!(
+        "{} {} -> {} {}",
+        logfmt::c(DIM, "up"),
+        logfmt::c(CYAN, &logfmt::human(record.body_len)),
+        logfmt::c(CYAN, &logfmt::human(record.wire_len)),
+        logfmt::c(DIM, &coding),
+    );
     // Trailing time: first body byte to the last byte ACKed by the far end.
     let up = match record.upload {
         Some(upload) => format!("{up} {}", logfmt::c(YELLOW, &logfmt::human_time(upload))),
@@ -259,6 +255,20 @@ mod tests {
             }
         }
         plain.rsplit(" | ").next().unwrap().to_string()
+    }
+
+    #[test]
+    fn an_unsent_body_has_no_compression_saving() {
+        let mut request = record(0, "identity", None, 0);
+        request.body_len = 1_024;
+        request.status = 502;
+        request.complete = false;
+        for coding in [Coding::Zstd, Coding::None] {
+            request.coding = coding;
+            let line = render(&request);
+            assert!(line.contains("(not sent)"), "{line}");
+            assert!(!line.contains("100%"), "{line}");
+        }
     }
 
     #[test]
