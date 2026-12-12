@@ -39,6 +39,15 @@ function elements(path) {
 }
 
 const { body, zstd, wire } = SESSION;
+// The site omits the README's per-turn percentage and retains session savings.
+const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const measured = readme.split("## Measured\n")[1].split("\n### ")[0]
+  .split("\n").filter(line => /^\| \d+ [KM]iB \|/.test(line))
+  .map(line => {
+    const [, context, raw, compressed, delta, , saved] = line.split("|").map(cell => cell.trim());
+    return [context, raw, compressed, delta, saved];
+  });
+
 test("benchmark covers 40 growing requests, starting with a zstd seed", () => {
   for (const series of [body, zstd, wire]) {
     assert.equal(series.length, 40);
@@ -122,11 +131,25 @@ for (const [lang, path] of Object.entries(locales)) {
     }
   });
 
+  test(`${lang} 20-turn measurements match the README`, () => {
+    assert.equal(measured.length, 4);
+    const table = required("measurements", t => t.name === "table"
+      && tags.some(child => child.parents.includes(t) && child.attrs.id === "measured-cap"));
+    const rows = tags.filter(t => t.name === "tr" && t.parents.includes(table)
+      && t.parents.some(parent => parent.name === "tbody"));
+    const cells = tags.filter(t => t.name === "th" || t.name === "td");
+    assert.deepEqual(rows.map(row => cells.filter(t => t.parents.includes(row)).map(t => t.text)), measured);
+  });
+
   test(`${lang} installation, screenshots and localized movie work without scripts`, () => {
     const demo = required("demo link", t => "data-demo" in t.attrs && t.name === "a" && !t.hidden);
     const movie = resolve(demo.attrs.href);
     assert.equal(movie.origin, origin);
     assert.equal(movie.pathname, `/video/${lang.split("-")[0]}.mp4`);
+    const player = required("on-demand video", t => t.name === "video");
+    assert.equal(player.attrs.preload, "none");
+    assert.ok("controls" in player.attrs && !("autoplay" in player.attrs));
+    assert.ok(!tags.some(t => t.attrs.src?.includes(".mp4")), "video should load only on request");
     for (const screen of ["console", "tui"]) {
       const shot = required(screen, t => t.attrs["data-shot"] === screen);
       const link = required(`${screen} link`, t => t.parents.includes(shot) && "data-enlarge" in t.attrs);

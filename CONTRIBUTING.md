@@ -14,9 +14,10 @@ You need:
 - A C compiler and CMake, for bundled SQLite, zstd, and the TLS crypto
   provider.
 - Python 3.9 or later, only for the benchmark script.
-- Node.js 18 or later, only for the web console's JavaScript tests. There are
-  no packages to install; `check.sh` skips them with a warning when `node` is
-  missing and fails without it in CI.
+- Node.js 18 or later for the web console tests and 22.7 or later for the
+  landing page tests, which import browser modules directly. Neither suite
+  needs packages. If Node is missing, `check.sh` skips the console tests
+  locally with a warning and fails in CI.
 
 Build and run everything the CI runs:
 
@@ -35,7 +36,7 @@ bash scripts/check.sh
 | `crates/portway-core/examples` | Buildable embedding examples |
 | `examples/` | Annotated TOML files referenced by the documentation |
 | `docs/` | User documentation; `docs/protocol.md` is the wire contract |
-| `scripts/` | `check.sh` for CI checks, `bench.py` for the compression benchmark |
+| `scripts/` | `check.sh` for CI checks, `bench.py` for the compression benchmark, `site.test.mjs` for the landing pages |
 | `plugins/portway/` | Shared setup and diagnostic skills, with Codex and Claude Code plugin manifests; see [plugin maintenance](docs/plugins.md#plugin-maintenance) |
 | `site/` | The project page at portway.told.me in English, Korean, Simplified Chinese and Japanese; static files with no build step, published by `.github/workflows/pages.yml` |
 
@@ -82,6 +83,13 @@ them together. The page ships in four languages — `site/index.html`,
 them, so a regenerated table is four edits against one `session.js`. `site/main.js`
 writes the turn readout at runtime and takes its sentences from `site/i18n.js`,
 which carries one entry per language.
+
+Run `node --test scripts/site.test.mjs` before publishing the landing pages.
+The Pages workflow runs the same checks. Keep the 20-turn table in sync with
+the README. When the 40-turn example changes, check the screenshots and each
+localized film in `site/video/` against the new measurements. The demo is a
+portrait MP4 with on-screen text and instrumental audio. Keep the plain file
+links usable when scripts are disabled and load video only on request.
 
 ## Documentation
 
