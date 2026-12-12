@@ -5,7 +5,7 @@
 import { setModelAliases } from "./modelnames.js";
 import { ApiError, api, signIn } from "./api.js";
 import { Connection } from "./connection.js";
-import { $, download, fill, h } from "./dom.js";
+import { $, desktopNotification, download, fill, h, requestNotifications } from "./dom.js";
 import { ALL_COLUMNS, COLUMNS, eventLine, lineText } from "./eventline.js";
 import { toCsv, toJson } from "./export.js";
 import { ALL, TROUBLE, compile, inUse, modeAccepts, modeLabel, nextMode } from "./filter.js";
@@ -177,14 +177,10 @@ const ctx = {
     if (state.view === "appearance") views.appearance.render();
   },
   async setNotify(on) {
-    if (on && "Notification" in window && Notification.permission === "default") {
-      await Notification.requestPermission();
-    }
-    const granted = "Notification" in window && Notification.permission === "granted";
-    state.notify = on && granted;
+    state.notify = on && await requestNotifications();
     prefs.setFlag("notify", state.notify);
     if (!state.notify) clearPendingNotification();
-    if (on && !granted) toast("the browser did not allow notifications", "bad");
+    if (on && !state.notify) toast("the browser did not allow notifications", "bad");
     if (state.view === "appearance") views.appearance.render();
   },
 };
@@ -432,7 +428,7 @@ function noticeTrouble(event) {
   state.unread++;
   invalidate("title");
   renderTitle();
-  if (!state.notify || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (!state.notify) return;
   pendingTrouble = event;
   const wait = lastNotified + NOTIFY_EVERY_MS - Date.now();
   if (wait <= 0) sendNotification();
@@ -454,10 +450,11 @@ function sendNotification() {
   if (!event || !document.hidden || !state.notify || state.unread === 0) return;
   lastNotified = Date.now();
   const started = state.header.started_unix;
-  const note = new Notification(`portway: ${state.unread} trouble event(s)`, {
+  const note = desktopNotification(`portway: ${state.unread} trouble event(s)`, {
     body: lineText(eventLine(event, new Set(ALL_COLUMNS))),
     tag: "portway-trouble",
   });
+  if (!note) return;
   note.onclick = () => {
     window.focus();
     go("dashboard");

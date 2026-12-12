@@ -86,6 +86,28 @@ export async function copy(text) {
   }
 }
 
+/** Some mobile browsers grant permission but only support service-worker notifications. */
+export async function requestNotifications() {
+  if (typeof Notification === "undefined") return false;
+  try {
+    if (Notification.permission === "default") await Notification.requestPermission();
+    return Notification.permission === "granted";
+  } catch {
+    return false;
+  }
+}
+
+export function desktopNotification(title, options) {
+  try {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return null;
+    return new Notification(title, options);
+  } catch {
+    // The tab title and favicon still show the unread count. A desktop API
+    // failure must not propagate into the event stream's recovery handler.
+    return null;
+  }
+}
+
 /** A dialog's frame: head with title and close, body, optional foot. */
 export function dialogFrame(dialog, title, body, foot) {
   const titleId = `${dialog.id}-title`;

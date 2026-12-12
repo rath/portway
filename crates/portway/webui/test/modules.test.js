@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+import { desktopNotification, requestNotifications } from "../static/js/dom.js";
 import { ALL_COLUMNS, decodeRate, detailFields, eventLine, lineText, parseColumns } from "../static/js/eventline.js";
 import { CELLS, HAND_MAX, PATH_FLOOR, Widths, cellsOf, handWidth, parseHand, rowCells, shown, template } from "../static/js/eventtable.js";
 import { ALL, TROUBLE, compile, inUse, modeAccepts, modeLabel, nextMode, tokenize } from "../static/js/filter.js";
@@ -389,6 +390,27 @@ test("CSV quotes, and keeps spreadsheets from running cells", () => {
   const csv = toCsv([request(), log(), request({ ts: NaN })]);
   assert.ok(csv.startsWith("seq,time,kind,"));
   assert.equal(csv.split("\r\n").length, 5);
+});
+
+test("optional notification failures never interrupt background event processing", async (t) => {
+  const original = globalThis.Notification;
+  t.after(() => { globalThis.Notification = original; });
+  globalThis.Notification = class {
+    static permission = "default";
+    static async requestPermission() { throw new Error("permission request refused"); }
+    constructor() { throw new TypeError("service worker required"); }
+  };
+  assert.equal(await requestNotifications(), false);
+  Notification.permission = "granted";
+  assert.equal(await requestNotifications(), true);
+  assert.equal(desktopNotification("Trouble", { body: "503" }), null);
+  globalThis.Notification = class {
+    static permission = "granted";
+    constructor(title, options) { this.title = title; this.body = options.body; }
+  };
+  assert.equal(desktopNotification("Trouble", { body: "503" }).body, "503");
+  Notification.permission = "denied";
+  assert.equal(desktopNotification("Trouble", { body: "503" }), null);
 });
 
 test("tokens.css holds exactly the palettes themes.js lists", () => {
