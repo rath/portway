@@ -1446,7 +1446,13 @@ impl Forwarder {
             return;
         };
         if stored.trim().eq_ignore_ascii_case(&dict::hex(&store.hash)) {
-            self.ring.confirm_store(store, body.clone(), scope);
+            // A concurrent refusal or capability change can clear the ring
+            // while this request is in flight. Serialize the check and insert
+            // with that clear so disabled routes do not retain late bodies.
+            let _lock = self.negotiation.lock().expect("negotiation lock");
+            if self.dict.load(Ordering::Relaxed) {
+                self.ring.confirm_store(store, body.clone(), scope);
+            }
         } else {
             self.stats
                 .dict_hash_mismatches
@@ -1798,6 +1804,22 @@ mod tests {
         assert_eq!(fwd.snapshot()["identity_reason"], "no_supported_coding");
         assert_eq!(fwd.view().last_probe_ok, Some(true));
         assert_eq!(fwd.view().probe_failures, 1);
+    }
+
+    #[test]
+    fn a_late_acknowledgement_cannot_repopulate_a_disabled_dictionary() {
+        let fwd = forwarder(&ForwarderConfig::default());
+        let body = Bytes::from_static(b"first request still in flight");
+        fwd.apply(&advertised(&["zstd"], true), true);
+        let (_, store) = fwd.ring.prepare(&body, &Default::default());
+        let store = store.unwrap();
+        let mut response = HeaderMap::new();
+        response.insert(dict::STORED_HEADER, dict::hex(&store.hash).parse().unwrap());
+
+        // A concurrent response disabled dictionaries before our ACK arrived.
+        fwd.dict_off(CompressionIssue::DictionaryRefused);
+        fwd.note_stored(&response, store, &body, Default::default());
+        assert!(fwd.ring.is_empty());
     }
 
     #[test]
