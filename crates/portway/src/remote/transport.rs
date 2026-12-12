@@ -72,7 +72,6 @@ impl From<serde_json::Error> for Error {
 #[derive(Clone)]
 pub struct Client {
     pub url: String,
-    prefix: String,
     authority: String,
     upstream: Arc<Upstream>,
     identity: Arc<Identity>,
@@ -92,19 +91,6 @@ impl Client {
         if raw.contains(['#', '@', '?']) {
             return Err(invalid());
         }
-        let host = uri.host().ok_or_else(invalid)?.to_ascii_lowercase();
-        let port = uri
-            .port_u16()
-            .unwrap_or(if scheme == "https" { 443 } else { 80 });
-        // Match a browser's Host header, including omission of default ports:
-        // reverse proxies commonly route on the bare public host name.
-        let authority = if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
-            host
-        } else {
-            format!("{host}:{port}")
-        };
-        let prefix = uri.path().trim_end_matches('/').to_owned();
-        let url = format!("{scheme}://{authority}{prefix}/");
         // The upstream client's roots, provider and ALPN, plus the identity.
         let mut tls = (*portway_core::server::tls_config()).clone();
         let identity = Arc::new(Identity {
@@ -114,10 +100,13 @@ impl Client {
             requested: AtomicBool::new(false),
         });
         tls.client_auth_cert_resolver = Arc::clone(&identity) as Arc<dyn ResolvesClientCert>;
-        let upstream = Arc::new(Upstream::new(&url, Some(Arc::new(tls))).map_err(|_| invalid())?);
+        // Validate the original authority before deriving the session key.
+        // Uri::port_u16() cannot distinguish a malformed port from no port.
+        let upstream = Arc::new(Upstream::new(raw, Some(Arc::new(tls))).map_err(|_| invalid())?);
+        let authority = upstream.authority.to_ascii_lowercase();
+        let url = format!("{scheme}://{authority}{}/", upstream.base_path);
         Ok(Self {
             url,
-            prefix,
             authority,
             upstream,
             identity,
@@ -133,7 +122,7 @@ impl Client {
         let clock = Arc::new(PhaseClock::new());
         let mut request = Request::builder()
             .method(if body.is_some() { "POST" } else { "GET" })
-            .uri(format!("{}{path}", self.prefix))
+            .uri(format!("{}{path}", self.upstream.base_path))
             .header("host", &self.authority)
             .header("accept-encoding", "identity");
         if let Some(cookie) = &self.cookie {
@@ -536,6 +525,10 @@ mod tests {
             "https://user:secret@server/",
             "https://server/?token=secret",
             "https://server/#token=secret",
+            "https://server:65536/",
+            "http://server:garbage/",
+            "https://server:/",
+            "https://[::1]extra:443/",
         ] {
             let error = Client::new(bad, None).err().expect("bad URL").to_string();
             assert!(!error.contains("secret"));
