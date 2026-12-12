@@ -7,6 +7,44 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Explore the 40-turn benchmark on the project page in English, Korean,
+  Japanese and Simplified Chinese. Each version includes a 21-second demo,
+  full-size dashboard captures and separate local and receiver setup guides.
+- Expose `unsent_body_bytes` on the core library's `Stats` and `StatsView`.
+  Embedders constructing these structs explicitly should include the new
+  field or use a default initializer.
+
+### Changed
+
+- Reload receiver decoding limits together with the routes. Changing a
+  decoder limit starts a fresh dictionary store and counters. Route-only
+  changes preserve the existing dictionaries.
+- Limit web console flight snapshots to the visible rows while retaining
+  the full request count.
+
+### Fixed
+
+- Reject invalid upstream and remote console ports. Validate all local
+  routes and generated client file sizes before applying setup changes.
+- Require one affirmative decoder marker for a sender retry. Ignore late
+  storage confirmations while dictionaries are disabled and count a timed-out
+  fallback upload just once.
+- Preserve representation metadata on HEAD and 304 responses, handle 205
+  without a body, and filter connection-specific fields and stale validators
+  when recoding responses.
+- Finish request accounting when a stream ends or fails, including when a
+  caller retains the body. Count interrupted streams during recorded replay.
+- Exclude unsent bodies from compression savings, include retries in chart
+  totals and use the same nearest-rank percentiles in dashboards and reports.
+  Clear stale TUI costs when switching time windows.
+- Keep web console history, usage and event pages in sync with the active
+  query. Restore in-flight requests on reconnect, preserve recorded timestamps
+  and refresh compression labels on reload.
+- Require a separate keypress to confirm Stop, distinguish upstream names
+  from built-in filters and keep notification errors from breaking the stream.
+
 ## [0.6.1] - 2026-12-08
 
 ### Added
