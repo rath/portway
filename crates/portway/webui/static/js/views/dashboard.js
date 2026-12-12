@@ -8,7 +8,7 @@ import { drawBars, drawTraffic } from "../charts.js";
 import { Widths, handWidth, parseHand, rowCells, shown, template } from "../eventtable.js";
 import { ALL, inUse, modeLabel } from "../filter.js";
 import { describe } from "../flights.js";
-import { human, humanTime, maybeTime, ratio, span, uptime } from "../format.js";
+import { human, humanTime, maybeTime, ratio, span, uploadSavings, uptime } from "../format.js";
 import * as prefs from "../prefs.js";
 import { SCALES } from "../series.js";
 import { MONOCHROME } from "../themes.js";
@@ -71,7 +71,7 @@ export function renderHud(ctx) {
   const { totals: t, counts: c, latency: l } = ctx.state;
   const reuse = c.seen ? `${Math.floor((c.reused * 100) / c.seen)}%` : "-";
   const quantile = (pair) => `${maybeTime(pair?.p50)} / ${maybeTime(pair?.p95)}`;
-  const saved = Math.max(0, t.body_bytes - t.wire_bytes);
+  const saved = uploadSavings(t.body_bytes, t.wire_bytes, t.unsent_body_bytes);
   const trouble = c.client_errors + c.server_errors + c.truncated + t.aborts + t.upstream_errors;
   const alert = (count, tone) => (count > 0 ? tone : null);
   fill($("#hud"),
@@ -86,7 +86,7 @@ export function renderHud(ctx) {
       part("aborts", String(t.aborts)),
       part("upstream", String(t.upstream_errors), alert(t.upstream_errors, "bad")),
     )),
-    stat("Upload saved", human(saved), ratio(t.body_bytes, t.wire_bytes), parts(
+    stat("Upload saved", human(saved.bytes), saved.label, parts(
       part("raw", human(t.body_bytes)),
       part("wire", human(t.wire_bytes)),
       part("encoded", `${t.encoded}/${t.requests}`),
@@ -139,6 +139,7 @@ export function renderModels(ctx) {
   $("#models-unused").textContent = unused > 0 ? `${unused} without traffic not shown` : "";
   const head = h("thead", {}, h("tr", {}, MODEL_COLUMNS.map((column) => h("th", { class: columnClass(column), scope: "col", text: column.name }))));
   const rows = used.map((model) => {
+    const saved = uploadSavings(model.body, model.wire, model.unsent_body_bytes);
     const cells = [
       [displayModel(model.name), "model"],
       [model.coding_label, model.coding ? "good" : "dim"],
@@ -146,7 +147,7 @@ export function renderModels(ctx) {
       [String(model.in_flight), model.in_flight > 0 ? "good" : "dim"],
       [human(model.body)],
       [human(model.wire)],
-      [`${human(model.saved)} (${ratio(model.body, model.wire)})`, "good"],
+      [`${human(saved.bytes)} (${saved.label})`, "good"],
       [human(model.down)],
       [human(model.down_saved), "good"],
       [String(model.idle)],
@@ -186,9 +187,14 @@ export function renderCharts(ctx) {
   if (barsCanvas.offsetParent === null) return;
   const monochrome = MONOCHROME.has(document.documentElement.dataset.theme);
   const shown = drawBars(barsCanvas, state.bars.items, monochrome);
-  const window = shown.reduce((sum, [raw, wire]) => [sum[0] + raw, sum[1] + wire], [0, 0]);
-  $("#bars-note").textContent = `${shown.length} turns · ${ratio(window[0], window[1])}`;
-  barsCanvas.setAttribute("aria-label", `Request body per turn: ${shown.length} turns, ${human(window[0])} raw, ${human(window[1])} on the wire`);
+  let raw = 0, wire = 0, unsent = 0;
+  for (const [body, sent] of shown) {
+    raw += body;
+    wire += sent;
+    if (!sent) unsent += body;
+  }
+  $("#bars-note").textContent = `${shown.length} turns · ${uploadSavings(raw, wire, unsent).label}`;
+  barsCanvas.setAttribute("aria-label", `Request body per turn: ${shown.length} turns, ${human(raw)} raw, ${human(wire)} on the wire`);
 
   const trafficCanvas = $("#traffic-chart");
   const columns = Math.max(1, Math.floor((trafficCanvas.clientWidth - 92) / 3));

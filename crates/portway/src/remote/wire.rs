@@ -85,6 +85,8 @@ struct TotalsData {
     encoded: u64,
     in_flight: u64,
     body_bytes: u64,
+    #[serde(default)]
+    unsent_body_bytes: u64,
     wire_bytes: u64,
     down_bytes: u64,
     down_wire_bytes: u64,
@@ -125,6 +127,8 @@ pub struct Model {
     encoded: u64,
     in_flight: u64,
     body: u64,
+    #[serde(default)]
+    unsent_body_bytes: u64,
     wire: u64,
     down: u64,
     down_wire: u64,
@@ -146,6 +150,7 @@ impl Model {
                 encoded_requests: self.encoded,
                 in_flight: self.in_flight,
                 body_bytes: self.body,
+                unsent_body_bytes: self.unsent_body_bytes,
                 wire_bytes: self.wire,
                 down_bytes: self.down,
                 down_wire_bytes: self.down_wire,

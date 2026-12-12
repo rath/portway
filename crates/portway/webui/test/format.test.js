@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  dollars, fixedEven, human, humanCount, humanTime, humanTokRate, label, percent, ratio, share, span, uptime,
+  dollars, fixedEven, human, humanCount, humanTime, humanTokRate, label, percent, ratio, share, span, uploadSavings, uptime,
 } from "../static/js/format.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/format.json", import.meta.url), "utf8"));
@@ -44,4 +44,12 @@ test("ties go to even, everything else to the nearest", () => {
 test("a hit rate keeps one decimal", () => {
   assert.equal(percent(0.9734), "97.3%");
   assert.equal(percent(null), "n/a");
+});
+
+test("upload savings exclude failed dials and support older snapshots", () => {
+  assert.deepEqual(uploadSavings(8192, 1024, 4096), { bytes: 3072, label: "-75%", percent: 75 });
+  assert.deepEqual(uploadSavings(4096, 0, 4096), { bytes: 0, label: "-", percent: null });
+  assert.deepEqual(uploadSavings(4096, 0), { bytes: 0, label: "-", percent: null });
+  assert.deepEqual(uploadSavings(4096, 1024), { bytes: 3072, label: "-75%", percent: 75 });
+  assert.deepEqual(uploadSavings(8192, 4608, 4096), { bytes: 0, label: "-0%", percent: 0 });
 });

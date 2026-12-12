@@ -45,6 +45,7 @@ pub struct Totals {
     pub encoded: u64,
     pub in_flight: u64,
     pub body_bytes: u64,
+    pub unsent_body_bytes: u64,
     pub wire_bytes: u64,
     pub down_bytes: u64,
     pub down_wire_bytes: u64,
@@ -358,6 +359,8 @@ impl Board {
                 Coding::Dcz => (Coding::Zstd, true),
                 coding => (coding, false),
             };
+        } else {
+            view.unsent_body_bytes = view.unsent_body_bytes.saturating_add(record.body_len);
         }
     }
 
@@ -422,6 +425,9 @@ fn absorb(models: &[ModelRow]) -> Totals {
         totals.encoded = totals.encoded.saturating_add(row.view.encoded_requests);
         totals.in_flight = totals.in_flight.saturating_add(row.view.in_flight);
         totals.body_bytes = totals.body_bytes.saturating_add(row.view.body_bytes);
+        totals.unsent_body_bytes = totals
+            .unsent_body_bytes
+            .saturating_add(row.view.unsent_body_bytes);
         totals.wire_bytes = totals.wire_bytes.saturating_add(row.view.wire_bytes);
         totals.down_bytes = totals.down_bytes.saturating_add(row.view.down_bytes);
         totals.down_wire_bytes = totals

@@ -138,6 +138,7 @@ pub fn totals(board: &Board) -> Value {
         "encoded": totals.encoded,
         "in_flight": totals.in_flight,
         "body_bytes": totals.body_bytes,
+        "unsent_body_bytes": totals.unsent_body_bytes,
         "wire_bytes": totals.wire_bytes,
         "down_bytes": totals.down_bytes,
         "down_wire_bytes": totals.down_wire_bytes,
@@ -190,6 +191,7 @@ pub fn model(row: &ModelRow) -> Value {
         "encoded": view.encoded_requests,
         "in_flight": view.in_flight,
         "body": view.body_bytes,
+        "unsent_body_bytes": view.unsent_body_bytes,
         "wire": view.wire_bytes,
         "saved": view.saved_bytes().max(0),
         "down": view.down_bytes,
@@ -413,6 +415,56 @@ mod tests {
             usage: None,
             flight: None,
         }))
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn remote_upload_counters_round_trip_and_accept_older_consoles() {
+        use crate::remote::wire::Metrics;
+
+        let mut board = Board::new();
+        board.recorded = true;
+        for wire_len in [0, 1_024] {
+            let mut turn = sample(Method::POST, "/completions", "mixed");
+            let Event::Request(record) = &mut turn else {
+                unreachable!()
+            };
+            let record = Arc::make_mut(record);
+            record.body_len = 4_096;
+            record.wire_len = wire_len;
+            board.observe(&turn);
+        }
+        board.tick_recorded(&crate::watch::Window::default());
+        let mut payload = json!({
+            "totals": totals(&board),
+            "counts": counts(&board),
+            "latency": latency(&board),
+            "models": models(&board),
+        });
+        assert_eq!(payload["models"][0]["saved"], 3_072);
+        let decode = |data| {
+            let mut metrics: Metrics = serde_json::from_value(data).unwrap();
+            (
+                metrics.totals,
+                metrics.models.pop().unwrap().into_row().view,
+            )
+        };
+        let (current, model) = decode(payload.clone());
+        assert_eq!(current.body_bytes, 8_192);
+        assert_eq!(current.unsent_body_bytes, 4_096);
+        assert_eq!(model.saved_bytes(), 3_072);
+
+        payload["totals"]
+            .as_object_mut()
+            .unwrap()
+            .remove("unsent_body_bytes");
+        payload["models"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("unsent_body_bytes");
+        let (legacy, model) = decode(payload);
+        assert_eq!(legacy.unsent_body_bytes, 0);
+        assert_eq!(model.unsent_body_bytes, 0);
     }
 
     #[test]

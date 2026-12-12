@@ -10,6 +10,7 @@ import { ALL_COLUMNS, COLUMNS, eventLine, lineText } from "./eventline.js";
 import { toCsv, toJson } from "./export.js";
 import { ALL, TROUBLE, compile, inUse, modeAccepts, modeLabel, nextMode } from "./filter.js";
 import { Flights } from "./flights.js";
+import { uploadSavings } from "./format.js";
 import * as prefs from "./prefs.js";
 import { EventStore } from "./ring.js";
 import { Bars, History, SCALES, Traffic } from "./series.js";
@@ -286,9 +287,8 @@ function applyTotals(frame) {
   state.models = frame.models;
   if (names !== used()) renderModes();
   state.uptime = { value: frame.uptime_s ?? frame.header?.uptime_s ?? 0, at: performance.now() };
-  const saved = frame.totals.body_bytes > 0
-    ? Math.max(0, ((frame.totals.body_bytes - frame.totals.wire_bytes) * 100) / frame.totals.body_bytes)
-    : null;
+  const { body_bytes, wire_bytes, unsent_body_bytes } = frame.totals;
+  const saved = uploadSavings(body_bytes, wire_bytes, unsent_body_bytes).percent;
   state.history.add(Date.now() / 1000, { p50: frame.latency.ttfb?.p50 ?? null, p95: frame.latency.ttfb?.p95 ?? null, saved });
 }
 

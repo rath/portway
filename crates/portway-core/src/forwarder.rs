@@ -172,6 +172,8 @@ pub struct Stats {
     /// Requests that have been counted but whose relay has not ended.
     pub in_flight: AtomicU64,
     pub body_bytes: AtomicU64,
+    /// Part of body_bytes that never left the forwarder.
+    pub unsent_body_bytes: AtomicU64,
     pub wire_bytes: AtomicU64,
     /// Response bytes as the agent got them, and as they came off the wire.
     pub down_bytes: AtomicU64,
@@ -248,6 +250,8 @@ pub struct StatsView {
     pub encoded_requests: u64,
     pub in_flight: u64,
     pub body_bytes: u64,
+    /// Original bytes from requests that failed before uploading any data.
+    pub unsent_body_bytes: u64,
     pub wire_bytes: u64,
     pub down_bytes: u64,
     pub down_wire_bytes: u64,
@@ -279,7 +283,12 @@ pub struct StatsView {
 impl StatsView {
     /// Request bytes the compression kept off the wire.
     pub fn saved_bytes(&self) -> i64 {
-        self.body_bytes as i64 - self.wire_bytes as i64
+        if self.wire_bytes == 0 {
+            return 0;
+        }
+        let uploaded = self.body_bytes.saturating_sub(self.unsent_body_bytes);
+        (i128::from(uploaded) - i128::from(self.wire_bytes))
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
     /// Response bytes the upstream hop's compression kept off the wire: the
@@ -1430,6 +1439,11 @@ impl Forwarder {
         if coding == Coding::Dcz && uploaded > 0 && dcz_accepted {
             self.stats.dict_hits.fetch_add(1, Ordering::Relaxed);
         }
+        if uploaded == 0 && body_len > 0 {
+            self.stats
+                .unsent_body_bytes
+                .fetch_add(body_len as u64, Ordering::Relaxed);
+        }
         self.stats
             .body_bytes
             .fetch_add(body_len as u64, Ordering::Relaxed);
@@ -1495,6 +1509,7 @@ impl Forwarder {
             encoded_requests: self.stats.encoded_requests.load(Ordering::Relaxed),
             in_flight: self.stats.in_flight.load(Ordering::Relaxed),
             body_bytes: self.stats.body_bytes.load(Ordering::Relaxed),
+            unsent_body_bytes: self.stats.unsent_body_bytes.load(Ordering::Relaxed),
             wire_bytes: self.stats.wire_bytes.load(Ordering::Relaxed),
             down_bytes: self.stats.down_bytes.load(Ordering::Relaxed),
             down_wire_bytes: self.stats.down_wire_bytes.load(Ordering::Relaxed),
@@ -1689,6 +1704,21 @@ mod tests {
     fn forwarder(args: &ForwarderConfig) -> Forwarder {
         let upstream = Upstream::new("http://127.0.0.1:1", None).expect("a parseable base");
         Forwarder::new("test-model", Arc::new(upstream), args)
+    }
+
+    #[test]
+    fn failed_dials_never_inflate_upload_savings() {
+        let fwd = forwarder(&ForwarderConfig::default());
+        fwd.account_upload(4_096, 0, Coding::Zstd, false);
+        assert_eq!(fwd.snapshot()["saved_bytes"], 0);
+        fwd.account_upload(4_096, 1_024, Coding::Zstd, false);
+        let stats = fwd.snapshot();
+        assert_eq!(stats["body_bytes"], 8_192);
+        assert_eq!(stats["wire_bytes"], 1_024);
+        assert_eq!(stats["saved_bytes"], 3_072);
+        // Wire totals include retries. Their overhead still counts.
+        fwd.account_upload(4_096, 8_192, Coding::None, false);
+        assert_eq!(fwd.snapshot()["saved_bytes"], -1_024);
     }
 
     fn advertised(encodings: &[&str], dcz: bool) -> Advertised {

@@ -500,7 +500,7 @@ or `upstream` in single-upstream mode. Useful fields include:
 | --- | --- |
 | `coding` | Sender-negotiated request coding; `null` means identity. Origin auto selects per context; see below. |
 | `encoded_requests` | Requests actually sent with compression |
-| `body_bytes`, `wire_bytes`, `saved_bytes` | Original body size, sent body size, and savings counters |
+| `body_bytes`, `wire_bytes`, `saved_bytes` | Original bytes across all requests, bytes sent including retries, and savings on bodies sent upstream. A failed dial adds only to `body_bytes`. |
 | `down_bytes`, `down_wire_bytes`, `down_saved_bytes` | Answers decoded, as they crossed the upstream hop, and the difference: behind a receiver, its download saving. It is counted whatever the agent asked for; `agent_bytes` is the separate leg to the agent, re-encoded only when the agent offered a coding |
 | `dict` | Whether dictionary support is enabled for the route |
 | `dict_hits`, `dict_misses` | Dictionary reuse and misses reported during forwarding |

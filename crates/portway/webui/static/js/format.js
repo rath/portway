@@ -85,6 +85,13 @@ export function ratio(raw, wire) {
   return `-${(saved * 100n) / BigInt(raw)}%`;
 }
 
+/** Raw totals include failed dials. Only uploaded bodies can save bytes. */
+export function uploadSavings(raw, wire, unsent = 0) {
+  const sent = wire > 0 ? Math.max(0, raw - unsent) : 0;
+  const bytes = Math.max(0, sent - wire);
+  return { bytes, label: ratio(sent, wire), percent: sent ? (bytes * 100) / sent : null };
+}
+
 /** `92%` of a whole, truncated like `ratio`; null when there is no whole. */
 export function share(part, whole) {
   if (!whole) return null;

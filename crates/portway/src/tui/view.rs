@@ -629,6 +629,21 @@ fn ratio(raw: u64, wire: u64) -> String {
     )
 }
 
+/// Older consoles report raw and wire bytes only. Even then, zero wire
+/// bytes is enough to know that no upload saved anything.
+fn upload_savings(raw: u64, wire: u64, unsent: u64) -> String {
+    let sent = if wire == 0 {
+        0
+    } else {
+        raw.saturating_sub(unsent)
+    };
+    format!(
+        "{} ({})",
+        human(sent.saturating_sub(wire)),
+        ratio(sent, wire)
+    )
+}
+
 /// `part` as a whole percentage of `whole`, `92%`: truncated like `ratio`, so
 /// it never rounds up to a 100% the counts do not reach. `None` when there is
 /// no whole to take a share of.
@@ -753,17 +768,16 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
     ));
     requests.extend(stat(t, "reuse", reuse, t.good));
 
-    let saved = totals.body_bytes.saturating_sub(totals.wire_bytes);
     let mut upload = vec![Span::styled(" UPLOAD   ", Style::default().fg(t.dim))];
     upload.extend(stat(t, "raw", human(totals.body_bytes), t.raw));
     upload.extend(stat(t, "wire", human(totals.wire_bytes), t.wire));
     upload.extend(stat(
         t,
         "saved",
-        format!(
-            "{} ({})",
-            human(saved),
-            ratio(totals.body_bytes, totals.wire_bytes)
+        upload_savings(
+            totals.body_bytes,
+            totals.wire_bytes,
+            totals.unsent_body_bytes,
         ),
         t.good,
     ));
@@ -929,7 +943,6 @@ fn models_table(state: &State, width: u16) -> Table<'_> {
     let rows = models.into_iter().map(|row| {
         let view = &row.view;
         let errors = view.upstream_errors;
-        let saved = view.saved_bytes().max(0) as u64;
         let mut cells = vec![
             Cell::from(Span::styled(
                 display(&state.aliases, &row.name).to_owned(),
@@ -960,11 +973,7 @@ fn models_table(state: &State, width: u16) -> Table<'_> {
             // The saving with the ratio it came out of, as the HUD's upload
             // row prints it: `879KB (-96%)`.
             number(Span::styled(
-                format!(
-                    "{} ({})",
-                    human(saved),
-                    ratio(view.body_bytes, view.wire_bytes)
-                ),
+                upload_savings(view.body_bytes, view.wire_bytes, view.unsent_body_bytes),
                 Style::default().fg(t.good),
             )),
         ];
@@ -1619,9 +1628,12 @@ fn draw_charts(frame: &mut Frame, state: &State, area: Rect, mode: Charts) {
     if let Some(bars_area) = bars_area {
         let shown = bars_area.width.saturating_sub(2) as usize;
         let samples: Vec<(u64, u64)> = state.bars.iter().rev().take(shown).rev().copied().collect();
-        let window: (u64, u64) = samples.iter().fold((0, 0), |sum, (raw, wire)| {
-            (sum.0.saturating_add(*raw), sum.1.saturating_add(*wire))
-        });
+        let window: (u64, u64) = samples
+            .iter()
+            .filter(|(_, wire)| *wire > 0)
+            .fold((0, 0), |sum, (raw, wire)| {
+                (sum.0.saturating_add(*raw), sum.1.saturating_add(*wire))
+            });
         let legend = Line::from(vec![
             Span::styled(" raw ", Style::default().fg(t.dim)),
             Span::styled("█", Style::default().fg(t.raw)),
@@ -4150,12 +4162,30 @@ mod tests {
     fn ratios_survive_zero_traffic() {
         assert_eq!(ratio(0, 0), "-");
         assert_eq!(ratio(100, 0), "-");
+        assert_eq!(upload_savings(100, 0, 0), "0B (-)");
         assert_eq!(ratio(1000, 250), "-75%");
         // Truncated, never rounded up to a -100% that claims nothing was sent.
         assert_eq!(ratio(547_000, 700), "-99%");
         // An incompressible body can come back bigger; the bar is clamped, so
         // the label must not claim a negative saving.
         assert_eq!(ratio(100, 200), "-0%");
+    }
+
+    #[test]
+    fn a_failed_dial_keeps_its_raw_bytes_without_inflating_savings() {
+        let mut state = State::new();
+        state.recorded = true;
+        for (status, wire_len) in [(502, 0), (200, 1_024)] {
+            let mut request = record("mixed", status);
+            request.body_len = 4_096;
+            request.wire_len = wire_len;
+            state.push(Event::Request(Arc::new(request)));
+        }
+        state.tick_recorded(&watch::Window::default());
+        let out = screen(160, 44, &state);
+        assert!(out.contains("raw 8KB"), "{out}");
+        assert_eq!(out.matches("3KB (-75%)").count(), 2, "HUD and row:\n{out}");
+        assert!(out.contains("2 turns · -75%"), "{out}");
     }
 
     /// The dashboard watching a forwarder it did not start: the model table is
