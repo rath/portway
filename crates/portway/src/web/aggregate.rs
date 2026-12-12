@@ -63,6 +63,8 @@ struct Inner {
     generation: u64,
     /// The router the last sample read; a different one is a reload.
     router: Option<Arc<Router>>,
+    /// Last flight state common to every subscriber.
+    flights_sent: Option<Vec<Signature>>,
 }
 
 pub struct Shared {
@@ -74,6 +76,25 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn new(recorded: bool, aliases: crate::aliases::Shared) -> Self {
+        let mut board = Board::new();
+        board.recorded = recorded;
+        let (frames, _) = broadcast::channel(BACKLOG);
+        Self {
+            inner: Mutex::new(Inner {
+                board,
+                ring: Ring::new(ring::CAPACITY),
+                generation: 0,
+                router: None,
+                flights_sent: None,
+            }),
+            frames,
+            stop: AtomicBool::new(false),
+            recorded,
+            aliases,
+        }
+    }
+
     /// Subscribe, read the backlog, and snapshot in-flight requests under one
     /// lock so every event after `after` and every subsequent flights update
     /// arrives in order.
@@ -81,8 +102,12 @@ impl Shared {
         &self,
         after: u64,
     ) -> Result<(broadcast::Receiver<Frame>, Backlog, Option<String>), Gap> {
-        let inner = self.inner.lock().expect("web board");
+        let mut inner = self.inner.lock().expect("web board");
+        let backlog = inner.ring.after(after)?;
         let receiver = self.frames.subscribe();
+        // A new page may see a short-lived request between periodic samples.
+        // The next sample must reach it even if older pages saw no change.
+        inner.flights_sent = None;
         let flights = inner
             .router
             .as_ref()
@@ -90,10 +115,7 @@ impl Shared {
             .map(|router| {
                 api::flights(logfmt::epoch(), &router.telemetry().flights().views()).to_string()
             });
-        inner
-            .ring
-            .after(after)
-            .map(|backlog| (receiver, backlog, flights))
+        Ok((receiver, backlog, flights))
     }
 
     /// Up to `limit` events before `seq`, and the oldest one still held.
@@ -189,21 +211,7 @@ pub fn spawn(
     aliases: crate::aliases::Shared,
 ) -> std::io::Result<Handle> {
     let recorded = matches!(feed, Feed::Recorded(_));
-    let mut board = Board::new();
-    board.recorded = recorded;
-    let (frames, _) = broadcast::channel(BACKLOG);
-    let shared = Arc::new(Shared {
-        inner: Mutex::new(Inner {
-            board,
-            ring: Ring::new(ring::CAPACITY),
-            generation: 0,
-            router: None,
-        }),
-        frames,
-        stop: AtomicBool::new(false),
-        recorded,
-        aliases,
-    });
+    let shared = Arc::new(Shared::new(recorded, aliases));
     // Whatever is already queued — an attached console starts with an hour of
     // it — and a first sample are in place before the first page asks.
     for event in events.try_iter().take(if recorded {
@@ -230,7 +238,6 @@ fn run(shared: &Shared, feed: &Feed, events: &Receiver<TimedEvent>) {
     let mut last_sample = Instant::now();
     let mut last_frame = Instant::now();
     let mut bars_sent = shared.inner.lock().expect("web board").board.bars_pushed;
-    let mut flights_sent: Option<Vec<Signature>> = None;
     while !shared.stop.load(Ordering::Acquire) {
         match events.recv_timeout(TICK.saturating_sub(last_sample.elapsed())) {
             Ok(event) => {
@@ -249,7 +256,7 @@ fn run(shared: &Shared, feed: &Feed, events: &Receiver<TimedEvent>) {
         }
         last_sample = Instant::now();
         sample(shared, feed);
-        send_flights(shared, &mut flights_sent);
+        send_flights(shared);
         if last_frame.elapsed() >= FRAME {
             last_frame = Instant::now();
             send_tick(shared, &mut bars_sent);
@@ -313,33 +320,36 @@ fn sample(shared: &Shared, feed: &Feed) {
 
 /// What makes an in-flight list worth re-sending: ages move on their own and
 /// the page advances them from `at_unix`.
-type Signature = (u64, Phase, Option<u16>, u64, u32, u64);
+type Signature = (u64, Phase, Option<u16>, [u64; 3], u32, u64);
 
 fn signature(view: &FlightView) -> Signature {
     (
         view.id,
         view.phase,
         view.status,
-        view.received,
+        [view.received, view.received_wire, view.received_agent],
         view.retries,
         view.wire_len,
     )
 }
 
-fn send_flights(shared: &Shared, sent: &mut Option<Vec<Signature>>) {
-    if shared.recorded {
+fn send_flights(shared: &Shared) {
+    if shared.recorded || !shared.has_subscribers() {
         return;
     }
-    let Some(router) = shared.inner.lock().expect("web board").router.clone() else {
+    // Serialize sampling and publication with resume, so a late broadcast
+    // cannot overwrite a newer flight snapshot on a freshly opened stream.
+    let mut inner = shared.inner.lock().expect("web board");
+    let Some(router) = inner.router.as_ref() else {
         return;
     };
     let views = router.telemetry().flights().views();
     let now: Vec<Signature> = views.iter().map(signature).collect();
-    if sent.as_ref() == Some(&now) {
+    if inner.flights_sent.as_ref() == Some(&now) {
         return;
     }
     let frame = api::flights(logfmt::epoch(), &views).to_string();
-    *sent = Some(now);
+    inner.flights_sent = Some(now);
     let _ = shared.frames.send(Frame::Flights(Arc::from(frame)));
 }
 
@@ -366,4 +376,45 @@ fn send_tick(shared: &Shared, bars_sent: &mut u64) {
     let _ = shared
         .frames
         .send(Frame::Tick(Arc::from(frame.to_string())));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flight_broadcast_includes_progress_on_either_wire() {
+        let flights = crate::flights::Flights::default();
+        let request = flights.begin("upstream", "", &http::Method::GET, "/", 0);
+        request.progress(100, 50, 20);
+        let first = signature(&request.view());
+        request.progress(100, 60, 20);
+        let second = signature(&request.view());
+        assert_ne!(first, second);
+        request.progress(100, 60, 30);
+        assert_ne!(second, signature(&request.view()));
+    }
+
+    #[test]
+    fn a_flight_seen_only_on_resume_is_cleared_by_the_next_sample() {
+        let router = Router::single(&Default::default(), "http://example.test", None).unwrap();
+        let shared = Shared::new(false, Default::default());
+        shared.inner.lock().unwrap().router = Some(Arc::clone(&router));
+        let (_first, _, _) = shared.resume(0).unwrap();
+        send_flights(&shared);
+        let flights = router.telemetry().flights();
+        let request = flights.begin("upstream", "", &http::Method::GET, "/", 0);
+        let (mut resumed, _, initial) = shared.resume(0).unwrap();
+        let initial: Value = serde_json::from_str(&initial.unwrap()).unwrap();
+        assert_eq!(initial["total"], 1);
+        // A cancellation before headers can end without a request record.
+        flights.end(request.id());
+        send_flights(&shared);
+        let Frame::Flights(frame) = resumed.try_recv().unwrap() else {
+            panic!("expected an updated flight list")
+        };
+        assert_eq!(serde_json::from_str::<Value>(&frame).unwrap()["total"], 0);
+        send_flights(&shared);
+        assert!(resumed.try_recv().is_err(), "no duplicate unchanged frame");
+    }
 }
