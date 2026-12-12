@@ -47,7 +47,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=8f91fb1acc0d">
+<link rel="stylesheet" href="../style.css?v=7b6b8a777afb">
 <script type="module" src="../main.js?v=0a3fd4fa9859"></script>
 <script type="module" src="../install.js?v=2f964b064091"></script>
 <script type="module" src="../langmenu.js"></script>
@@ -216,7 +216,18 @@
         <p class="copy-status sr-only" role="status"></p>
       </div>
       <p class="aside">macOS Apple silicon · Linux x86_64 / ARM64 (glibc 2.28+)</p>
-      <p id="install-options">Homebrew を使わない場合は、<a href="https://github.com/rath/portway/releases/latest">リリースバイナリ</a>をダウンロードするか、<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">ソースからビルド</a>できます。Rust と C ツールチェーンが必要なのはソースからのビルドだけです。</p>
+      <p id="install-options">Homebrew を使わない場合は、<a href="https://github.com/rath/portway/releases/latest">リリースバイナリ</a>をダウンロードするか、Cargo で <a href="https://crates.io/crates/portway">crates.io のパッケージ</a>をインストールできます。</p>
+      <div class="command-block" data-install>
+        <div class="install-command">
+          <code>cargo install portway <span>--locked</span> <span>--features tui,web</span></code>
+          <button class="copy-command" type="button" data-copy aria-label="Cargo のインストールコマンドをコピー" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>
+            <span data-copy-label>コピー</span>
+          </button>
+        </div>
+        <p class="copy-status sr-only" role="status"></p>
+      </div>
+      <p class="aside">Cargo はソースからビルドするため、Rust 1.97 以降と C ツールチェーンが必要です。<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">その他のインストール方法</a></p>
     </li>
     <li>
       <h3>クライアントを 1 つ選択</h3>

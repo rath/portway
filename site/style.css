@@ -210,6 +210,8 @@ h1 {
   user-select: all;
 }
 .install-command code::selection { background: var(--ink); color: var(--ground); }
+/* A flag stays whole when a long command wraps: a hyphen is a break point. */
+.install-command code span { white-space: nowrap; }
 .copy-command {
   display: inline-flex;
   align-items: center;

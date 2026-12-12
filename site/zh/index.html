@@ -31,7 +31,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=8f91fb1acc0d">
+<link rel="stylesheet" href="../style.css?v=7b6b8a777afb">
 <script type="module" src="../main.js?v=0a3fd4fa9859"></script>
 <script type="module" src="../install.js?v=2f964b064091"></script>
 <script type="module" src="../langmenu.js"></script>
@@ -200,7 +200,18 @@
         <p class="copy-status sr-only" role="status"></p>
       </div>
       <p class="aside">macOS Apple silicon · Linux x86_64 / ARM64 (glibc 2.28+)</p>
-      <p id="install-options">不使用 Homebrew？可以<a href="https://github.com/rath/portway/releases/latest">下载发布版二进制</a>或<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">从源码构建</a>。只有从源码构建时才需要 Rust 和 C 工具链。</p>
+      <p id="install-options">不使用 Homebrew？可以<a href="https://github.com/rath/portway/releases/latest">下载发布版二进制</a>，或用 Cargo 安装 <a href="https://crates.io/crates/portway">crates.io 上的包</a>：</p>
+      <div class="command-block" data-install>
+        <div class="install-command">
+          <code>cargo install portway <span>--locked</span> <span>--features tui,web</span></code>
+          <button class="copy-command" type="button" data-copy aria-label="复制 Cargo 安装命令" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>
+            <span data-copy-label>复制</span>
+          </button>
+        </div>
+        <p class="copy-status sr-only" role="status"></p>
+      </div>
+      <p class="aside">Cargo 会从源码构建，需要 Rust 1.97 或更高版本和 C 工具链。<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">其他安装方式</a></p>
     </li>
     <li>
       <h3>选择一个客户端</h3>
