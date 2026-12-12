@@ -151,9 +151,17 @@ The mount routes that request too, without needing a model name in Portway.
 
 `[model_providers.portway].base_url` routes `/responses` and `/models`, while
 Codex startup still calls `chatgpt_base_url` (default
-`https://chatgpt.com/backend-api/`) directly for workspace routing discovery
+`https://chatgpt.com/backend-api/`) for workspace routing discovery
 (`account/read`, which requests `GET /backend-api/wham/accounts/check`), rate
-limits (`/wham/usage`), and remote plugin metadata.
+limits (`/wham/usage`), remote plugin metadata and the built-in Apps MCP server.
+
+**If you use ChatGPT apps in Codex, leave `chatgpt_base_url` unset.** Codex
+0.177.3 only sends automatic ChatGPT authentication to trusted MCP origins.
+Pointing the account URL at a custom HTTPS gateway, including a local one,
+can cause repeated HTTP 451 responses on `POST /backend-api/ps/mcp` with
+`no_biscuit_no_service`. Codex may still show cached tools after a failed
+connection. Remove the override and restart Codex to reconnect. The
+provider's `base_url` still sends model requests through Portway.
 
 On a normal network you can leave `chatgpt_base_url` unset. On a high-latency,
 lossy, or restricted network (such as airplane Wi-Fi), direct TLS handshakes to
@@ -339,6 +347,7 @@ costs nothing worth saving.
 | Portway: `No upstream is mounted at "/v1/messages"` | The base URL does not end in a mount name; the message lists them |
 | `401` from the vendor | The request carried no credential the vendor accepts; Portway adds none. `codex login`, or Claude Code's own login or `ANTHROPIC_API_KEY` |
 | Codex logs `failed to refresh available models` | The mount's upstream does not serve Codex's catalog at `/models`, or the 5 s catalog request timed out on a slow link; Codex continues with its cached or built-in list |
-| Codex: `account/read failed: workspace routing discovery timed out (code -32603)` | `chatgpt_base_url` bypasses Portway and hits `chatgpt.com` directly; route it through a `chatgpt` mount behind HTTPS ([above](#optional-route-account-and-workspace-checks-through-portway)) |
+| Codex: `account/read failed: workspace routing discovery timed out (code -32603)` | Check connectivity to `chatgpt.com`. If you don't need Apps MCP, you can route workspace checks through a `chatgpt` mount behind HTTPS ([above](#optional-route-account-and-workspace-checks-through-portway)). |
+| Codex: repeated `451` on `/backend-api/ps/mcp` | Remove the custom `chatgpt_base_url` and restart Codex. Keep the Portway model provider settings. |
 | Codex: `workspace backend must use an HTTPS origin without credentials` | `chatgpt_base_url` used `http://`; Codex requires an `https://` origin for workspace routing |
 | Codex: `404` on `/api/codex/accounts/check` | `chatgpt_base_url` does not contain `/backend-api/`; mount `https://chatgpt.com` and end `chatgpt_base_url` with `/backend-api/` |
