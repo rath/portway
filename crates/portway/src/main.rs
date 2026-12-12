@@ -521,7 +521,7 @@ fn web_watching(
         ..Sinks::default()
     });
     let db = dir.join(store::DB_FILE);
-    let watch = watch::spawn(&db, sender)?;
+    let watch = watch::spawn_timed(&db, sender)?;
     let listen_addr = format_host_port(&config.host, config.port);
     logfmt::info(&format!(
         "watching the forwarder on http://{listen_addr}: reading {}, last {}",

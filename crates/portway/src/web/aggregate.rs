@@ -21,7 +21,7 @@ use crate::control::RouterCell;
 use crate::flights::{FlightView, Phase};
 use crate::logfmt;
 use crate::router::Router;
-use crate::telemetry::Event;
+use crate::telemetry::TimedEvent;
 use crate::watch;
 use crate::web::api;
 use crate::web::ring::{self, Gap, Ring};
@@ -185,7 +185,7 @@ impl Handle {
 
 pub fn spawn(
     feed: Feed,
-    events: Receiver<Event>,
+    events: Receiver<TimedEvent>,
     aliases: crate::aliases::Shared,
 ) -> std::io::Result<Handle> {
     let recorded = matches!(feed, Feed::Recorded(_));
@@ -226,7 +226,7 @@ pub fn spawn(
     })
 }
 
-fn run(shared: &Shared, feed: &Feed, events: &Receiver<Event>) {
+fn run(shared: &Shared, feed: &Feed, events: &Receiver<TimedEvent>) {
     let mut last_sample = Instant::now();
     let mut last_frame = Instant::now();
     let mut bars_sent = shared.inner.lock().expect("web board").board.bars_pushed;
@@ -258,42 +258,16 @@ fn run(shared: &Shared, feed: &Feed, events: &Receiver<Event>) {
 }
 
 /// Number, serialize and fold one event, then hand it to the open streams.
-fn push(shared: &Shared, event: Event) {
+fn push(shared: &Shared, TimedEvent { ts, event }: TimedEvent) {
     let (seq, json) = {
         let mut inner = shared.inner.lock().expect("web board");
         let seq = inner.ring.newest() + 1;
-        let ts = match &event {
-            // A replayed row says when it happened only as `HH:MM:SS`.
-            Event::Request(record) if shared.recorded => stamp_time(&record.stamp),
-            Event::Log { stamp, .. } if shared.recorded => stamp_time(stamp),
-            _ => logfmt::epoch(),
-        };
         let json: Arc<str> = Arc::from(api::event(seq, ts, &event).to_string());
         inner.board.observe(&event);
         inner.ring.push(seq, Arc::clone(&json));
         (seq, json)
     };
     let _ = shared.frames.send(Frame::Event { seq, json });
-}
-
-/// The most recent moment that reads `HH:MM:SS` on the local clock: today's,
-/// or yesterday's when today's has not happened yet. A stamp inside a
-/// repeated DST hour is taken as its later occurrence.
-fn stamp_time(stamp: &str) -> f64 {
-    let now = logfmt::epoch();
-    let mut parts = stamp.split(':').map(|part| part.parse::<u32>().ok());
-    let (Some(Some(hours)), Some(Some(minutes)), Some(Some(seconds))) =
-        (parts.next(), parts.next(), parts.next())
-    else {
-        return now;
-    };
-    let offset = f64::from(hours * 3600 + minutes * 60 + seconds);
-    let today = logfmt::midnight(now) + offset;
-    if today <= now + 1.0 {
-        today
-    } else {
-        logfmt::midnight(logfmt::midnight(now) - 1.0) + offset
-    }
 }
 
 /// The 250ms counter sample. A router that is not the one sampled last is a
@@ -392,20 +366,4 @@ fn send_tick(shared: &Shared, bars_sent: &mut u64) {
     let _ = shared
         .frames
         .send(Frame::Tick(Arc::from(frame.to_string())));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stamp_is_the_latest_moment_it_names() {
-        let now = logfmt::epoch();
-        let at = stamp_time(&logfmt::clock(now - 5.0));
-        assert!((now - 5.0 - at).abs() < 1.5, "{at} vs {now}");
-        // A minute from now has not happened today: it was yesterday's.
-        let later = stamp_time(&logfmt::clock(now + 60.0));
-        assert!(later < now && later > now - 86_400.0 - 3_700.0, "{later}");
-        assert!((stamp_time("nonsense") - now).abs() < 5.0);
-    }
 }

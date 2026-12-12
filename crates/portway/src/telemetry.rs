@@ -4,13 +4,30 @@ pub use portway_core::telemetry::{Event, RequestRecord, StreamTiming, Telemetry}
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
+
+/// The browser exports an absolute time as well as the dashboard clock label.
+/// Live events are timed at enqueue, replayed ones carry the database value.
+pub struct TimedEvent {
+    pub ts: f64,
+    pub event: Event,
+}
+
+impl From<Event> for TimedEvent {
+    fn from(event: Event) -> Self {
+        Self {
+            ts: logfmt::epoch(),
+            event,
+        }
+    }
+}
+
 /// Where events go: the dashboard when it owns the terminal, the web console
 /// when one is served, the recorder in every mode. All are optional — a mode
 /// installs what it has, and a mode with none is a test.
 #[derive(Default)]
 pub struct Sinks {
     pub tui: Option<ViewerSender>,
-    pub web: Option<ViewerSender>,
+    pub web: Option<ViewerSender<TimedEvent>>,
     pub store: Option<SyncSender<Event>>,
 }
 
@@ -19,20 +36,20 @@ pub const VIEWER_QUEUE: usize = 4096;
 /// Leave time for sampling, input and shutdown even under continuous traffic.
 pub const VIEWER_BATCH: usize = 256;
 
-pub struct ViewerSender {
-    kind: ViewerKind,
+pub struct ViewerSender<T = Event> {
+    kind: ViewerKind<T>,
     dropped: AtomicU64,
 }
 
-enum ViewerKind {
-    Live(SyncSender<Event>),
+enum ViewerKind<T> {
+    Live(SyncSender<T>),
     /// Database backfill is queued before the viewer starts. Preserve it all;
     /// this sender is never used by the live forwarding process.
-    Recorded(Sender<Event>),
+    Recorded(Sender<T>),
 }
 
-impl From<Sender<Event>> for ViewerSender {
-    fn from(sender: Sender<Event>) -> Self {
+impl<T> From<Sender<T>> for ViewerSender<T> {
+    fn from(sender: Sender<T>) -> Self {
         Self {
             kind: ViewerKind::Recorded(sender),
             dropped: AtomicU64::new(0),
@@ -40,7 +57,7 @@ impl From<Sender<Event>> for ViewerSender {
     }
 }
 
-pub fn viewer_channel() -> (ViewerSender, Receiver<Event>) {
+pub fn viewer_channel<T: From<Event>>() -> (ViewerSender<T>, Receiver<T>) {
     let (sender, receiver) = std::sync::mpsc::sync_channel(VIEWER_QUEUE);
     (
         ViewerSender {
@@ -51,13 +68,14 @@ pub fn viewer_channel() -> (ViewerSender, Receiver<Event>) {
     )
 }
 
-impl ViewerSender {
+impl<T: From<Event>> ViewerSender<T> {
     fn send(&self, event: &Event) {
-        let ViewerKind::Live(sender) = &self.kind else {
-            if let ViewerKind::Recorded(sender) = &self.kind {
-                let _ = sender.send(event.clone());
+        let sender = match &self.kind {
+            ViewerKind::Live(sender) => sender,
+            ViewerKind::Recorded(sender) => {
+                let _ = sender.send(event.clone().into());
+                return;
             }
-            return;
         };
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
@@ -68,12 +86,12 @@ impl ViewerSender {
                     "dashboard: {dropped} live events skipped while its queue was full; event totals may be incomplete"
                 ),
             };
-            if let Err(TrySendError::Full(_)) = sender.try_send(warning) {
+            if let Err(TrySendError::Full(_)) = sender.try_send(warning.into()) {
                 self.dropped.fetch_add(dropped + 1, Ordering::Relaxed);
                 return;
             }
         }
-        if let Err(TrySendError::Full(_)) = sender.try_send(event.clone()) {
+        if let Err(TrySendError::Full(_)) = sender.try_send(event.clone().into()) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -127,7 +145,10 @@ pub fn emit_viewers(event: Event) {
 }
 
 fn viewers(sinks: &Sinks, event: &Event) {
-    for viewer in [&sinks.tui, &sinks.web].into_iter().flatten() {
+    if let Some(viewer) = &sinks.tui {
+        viewer.send(event);
+    }
+    if let Some(viewer) = &sinks.web {
         viewer.send(event);
     }
 }

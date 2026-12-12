@@ -531,6 +531,29 @@ impl Drop for Watch {
 /// watching may be about to record for the first time — and it is reported on
 /// the dashboard rather than to the terminal that is about to be taken over.
 pub fn spawn(db: &Path, events: Sender<Event>) -> Result<Watch, String> {
+    spawn_with(db, move |row| events.send(row.event()).is_ok())
+}
+
+/// Preserve the recorded instant for the browser's JSON and CSV exports.
+#[cfg(feature = "web")]
+pub fn spawn_timed(
+    db: &Path,
+    events: Sender<crate::telemetry::TimedEvent>,
+) -> Result<Watch, String> {
+    spawn_with(db, move |row| {
+        events
+            .send(crate::telemetry::TimedEvent {
+                ts: row.ts(),
+                event: row.event(),
+            })
+            .is_ok()
+    })
+}
+
+fn spawn_with(
+    db: &Path,
+    publish: impl Fn(Stored) -> bool + Send + 'static,
+) -> Result<Watch, String> {
     let reader = Reader::open(db)?;
     let start = Instant::now();
     let window = Arc::new(Mutex::new(Window::default()));
@@ -559,7 +582,7 @@ pub fn spawn(db: &Path, events: Sender<Event>) -> Result<Watch, String> {
     requests.append(&mut logs);
     requests.sort_by(|left, right| left.ts().total_cmp(&right.ts()));
     for row in requests {
-        if events.send(row.event()).is_err() {
+        if !publish(row) {
             break;
         }
     }
@@ -573,7 +596,7 @@ pub fn spawn(db: &Path, events: Sender<Event>) -> Result<Watch, String> {
             let stop = Arc::clone(&stop);
             move || {
                 poll(
-                    db_path, reader, events, &window, &stop, start, request_id, log_id,
+                    db_path, reader, publish, &window, &stop, start, request_id, log_id,
                 )
             }
         })
@@ -608,7 +631,7 @@ fn sample(reader: &Reader, window: &Mutex<Window>) {
 fn poll(
     db: std::path::PathBuf,
     mut reader: Option<Reader>,
-    events: Sender<Event>,
+    publish: impl Fn(Stored) -> bool,
     window: &Mutex<Window>,
     stop: &AtomicBool,
     start: Instant,
@@ -687,7 +710,7 @@ fn poll(
         if !fresh.is_empty() {
             fresh.sort_by(|left, right| left.ts().total_cmp(&right.ts()));
             for row in fresh {
-                if events.send(row.event()).is_err() {
+                if !publish(row) {
                     return; // the dashboard is gone
                 }
             }

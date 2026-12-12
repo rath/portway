@@ -609,12 +609,29 @@ async fn a_daemon_hosts_its_console_and_another_attaches() {
     assert_eq!(reloaded.json()["routes"], 1);
 
     // A second console on the running forwarder reads its database instead.
+    // A clock label alone cannot recover these fractional Unix seconds.
+    let logged = portway::logfmt::epoch().floor() - 60.25;
+    rusqlite::Connection::open(dir.join(DB_FILE))
+        .unwrap()
+        .execute(
+            "INSERT INTO logs (ts_unix, level, message) VALUES (?1, 20, 'replayed log')",
+            [logged],
+        )
+        .unwrap();
     let (mut watcher, attached) = spawn_console(&dir, &["--port", &port.to_string()]);
     let mut other = Page::new(attached.port);
     other.sign_in(&attached.token).await;
     let snapshot = other.get("/api/snapshot").await.json();
     assert_eq!(snapshot["header"]["mode"], "attached");
     assert!(snapshot["flights"].is_null());
+    let replayed = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["message"] == "replayed log")
+        .unwrap();
+    assert_eq!(replayed["ts"], logged);
+    assert_eq!(replayed["stamp"], portway::logfmt::clock(logged));
     assert_eq!(other.post("/api/reload").await.status, StatusCode::ACCEPTED);
     // Its stop is the daemon's: the forwarder goes, the viewer stays.
     assert_eq!(other.post("/api/stop").await.status, StatusCode::OK);

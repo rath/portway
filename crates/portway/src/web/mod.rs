@@ -34,7 +34,7 @@ pub use file::{WEB_FILE, console_urls};
 use crate::cli::Args;
 use crate::control::{PricesCell, RouterCell};
 use crate::logfmt;
-use crate::telemetry::Event;
+use crate::telemetry::TimedEvent;
 
 /// The default `--web-port`: the forwarder's 8787 and the two ports the docs
 /// already use for a second instance and a sidecar are left alone.
@@ -94,7 +94,7 @@ pub struct Options {
     /// (`/` for the root, the default). Already normalized by the CLI parser.
     pub base: String,
     pub feed: Feed,
-    pub events: Receiver<Event>,
+    pub events: Receiver<TimedEvent>,
     pub header: Header,
     pub control: Control,
     /// The database usage and history read; `None` leaves both explaining why.
