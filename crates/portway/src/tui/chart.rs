@@ -47,7 +47,12 @@ impl Widget for TwoToneBars<'_> {
             return;
         }
         let visible = &self.samples[self.samples.len() - shown..];
-        let Some(max) = visible.iter().map(|(raw, _)| *raw).max().filter(|m| *m > 0) else {
+        let Some(max) = visible
+            .iter()
+            .map(|&(raw, wire)| raw.max(wire))
+            .max()
+            .filter(|m| *m > 0)
+        else {
             return;
         };
         let full = area.height as u64 * 8;
@@ -57,7 +62,7 @@ impl Widget for TwoToneBars<'_> {
         for (column, (raw, wire)) in visible.iter().enumerate() {
             let x = left + column as u16;
             let raw_top = eighths(*raw, max, full);
-            let wire_top = eighths((*wire).min(*raw), max, full);
+            let wire_top = eighths(*wire, max, full);
             for row in 0..area.height {
                 let y = area.y + area.height - 1 - row;
                 let floor = row as u64 * 8;
@@ -147,6 +152,14 @@ mod tests {
     fn a_tiny_request_still_gets_a_visible_sliver() {
         let buf = draw(&[(1_000_000, 900_000), (1, 1)], 2, 3);
         assert_eq!(buf.cell((1, 2)).unwrap().symbol(), "▁");
+    }
+
+    #[test]
+    fn retry_bytes_can_exceed_the_original_body() {
+        let buf = draw(&[(400, 100), (400, 800)], 2, 2);
+        assert_eq!(column(&buf, 0), vec![" ", "▂"]);
+        assert_eq!(column(&buf, 1), vec!["█", "█"]);
+        assert_eq!(buf.cell((1, 0)).unwrap().style().fg, Some(Color::Cyan));
     }
 
     #[test]

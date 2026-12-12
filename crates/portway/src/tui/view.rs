@@ -4186,6 +4186,17 @@ mod tests {
         assert!(out.contains("raw 8KB"), "{out}");
         assert_eq!(out.matches("3KB (-75%)").count(), 2, "HUD and row:\n{out}");
         assert!(out.contains("2 turns · -75%"), "{out}");
+
+        // Sending a fallback can cost more than the original body. The
+        // chart, model and HUD should agree on the remaining savings.
+        let mut retry = record("mixed", 200);
+        retry.body_len = 4_096;
+        retry.wire_len = 5_120;
+        state.push(Event::Request(Arc::new(retry)));
+        state.tick_recorded(&watch::Window::default());
+        let out = screen(160, 44, &state);
+        assert_eq!(out.matches("2KB (-25%)").count(), 2, "HUD and row:\n{out}");
+        assert!(out.contains("3 turns · -25%"), "{out}");
     }
 
     /// The dashboard watching a forwarder it did not start: the model table is

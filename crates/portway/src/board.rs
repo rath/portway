@@ -279,10 +279,9 @@ impl Board {
             push_capped(&mut self.handshake, handshake, SAMPLES);
         }
         if record.body_len > 0 {
-            // zstd can round up on incompressible input; a bar never exceeds
-            // its own raw size.
-            let wire = record.wire_len.min(record.body_len);
-            push_capped(&mut self.bars, (record.body_len, wire), BARS);
+            // The chart legend sums these samples. Keep the full cost of
+            // retries even when the wire total exceeds the original size.
+            push_capped(&mut self.bars, (record.body_len, record.wire_len), BARS);
             self.bars_pushed += 1;
         }
     }
