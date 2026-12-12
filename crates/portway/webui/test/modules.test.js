@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { ALL_COLUMNS, decodeRate, detailFields, eventLine, lineText, parseColumns } from "../static/js/eventline.js";
 import { CELLS, HAND_MAX, PATH_FLOOR, Widths, cellsOf, handWidth, parseHand, rowCells, shown, template } from "../static/js/eventtable.js";
-import { compile, inUse, modeAccepts, nextMode, tokenize } from "../static/js/filter.js";
+import { ALL, TROUBLE, compile, inUse, modeAccepts, modeLabel, nextMode, tokenize } from "../static/js/filter.js";
 import { EventStore } from "../static/js/ring.js";
 import { Bars, Traffic, rate } from "../static/js/series.js";
 import { Flights, describe } from "../static/js/flights.js";
@@ -282,16 +282,31 @@ test("model-less request lines fall back to dim upstream while table and detail 
 });
 
 test("the cycle filter walks all, trouble, then each upstream", () => {
-  assert.equal(nextMode("all", ["a", "b"]), "trouble");
-  assert.equal(nextMode("trouble", ["a", "b"]), "a");
+  assert.equal(nextMode(ALL, ["a", "b"]), TROUBLE);
+  assert.equal(nextMode(TROUBLE, ["a", "b"]), "a");
   assert.equal(nextMode("a", ["a", "b"]), "b");
-  assert.equal(nextMode("b", ["a", "b"]), "all");
-  assert.equal(nextMode("trouble", []), "all");
+  assert.equal(nextMode("b", ["a", "b"]), ALL);
+  assert.equal(nextMode(TROUBLE, []), ALL);
   assert.ok(modeAccepts("model-alpha", request()));
   assert.ok(!modeAccepts("model-alpha", log()));
   // The mode is the upstream's name, which is the model's only under [models].
   assert.ok(modeAccepts("codex", request({ upstream: "codex", model: "gpt-x" })));
   assert.ok(!modeAccepts("gpt-x", request({ upstream: "codex", model: "gpt-x" })));
+});
+
+test("upstream IDs may be the names of built-in filters", () => {
+  const events = [request({ upstream: "all" }), request({ upstream: "trouble" }), log()];
+  const matches = (mode) => events.filter((event) => modeAccepts(mode, event));
+  assert.deepEqual(matches("all"), [events[0]]);
+  assert.deepEqual(matches("trouble"), [events[1]]);
+  assert.deepEqual(matches(ALL), events);
+  assert.deepEqual(matches(TROUBLE), [events[2]]);
+  const upstreams = ["all", "trouble"];
+  assert.equal(nextMode(TROUBLE, upstreams), "all");
+  assert.equal(nextMode("all", upstreams), "trouble");
+  assert.equal(nextMode("trouble", upstreams), ALL);
+  assert.equal(modeLabel("all"), "upstream all");
+  assert.equal(modeLabel("trouble"), "upstream trouble");
 });
 
 test("the store evicts, filters and resumes without duplicates", () => {

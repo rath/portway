@@ -2,13 +2,13 @@
 // here; views render from it when the scheduler flushes what changed, once
 // per animation frame (once a second while the tab is hidden).
 
-import { displayModel, setModelAliases } from "./modelnames.js";
+import { setModelAliases } from "./modelnames.js";
 import { ApiError, api, signIn } from "./api.js";
 import { Connection } from "./connection.js";
 import { $, download, fill, h } from "./dom.js";
 import { ALL_COLUMNS, COLUMNS, eventLine, lineText } from "./eventline.js";
 import { toCsv, toJson } from "./export.js";
-import { compile, inUse, modeAccepts, nextMode } from "./filter.js";
+import { ALL, TROUBLE, compile, inUse, modeAccepts, modeLabel, nextMode } from "./filter.js";
 import { Flights } from "./flights.js";
 import * as prefs from "./prefs.js";
 import { EventStore } from "./ring.js";
@@ -49,7 +49,7 @@ const state = {
   scale: SCALES.includes(Number(prefs.get("scale", 1))) ? Number(prefs.get("scale", 1)) : 1,
   events: new EventStore(),
   flights: new Flights(),
-  filterMode: "all",
+  filterMode: ALL,
   showBackground: false,
   query: "",
   columns: savedColumns(),
@@ -257,14 +257,14 @@ function applyFilter() {
 }
 
 function renderModes() {
-  const modes = ["all", "trouble", ...inUse(state.models).map((model) => model.name)];
+  const modes = [ALL, TROUBLE, ...inUse(state.models).map((model) => model.name)];
   if (!modes.includes(state.filterMode)) modes.push(state.filterMode);
   fill($("#modes"), modes.map((mode) => h("button", {
     type: "button",
     "aria-pressed": state.filterMode === mode ? "true" : "false",
     onclick: () => ctx.setMode(mode),
-    title: mode,
-    text: mode === "all" || mode === "trouble" ? mode : displayModel(mode),
+    title: typeof mode === "string" ? mode : modeLabel(mode),
+    text: modeLabel(mode),
   })));
   const bg = $("#toggle-background");
   if (bg) bg.setAttribute("aria-pressed", state.showBackground ? "true" : "false");
@@ -285,7 +285,7 @@ function applyTotals(frame) {
   state.counts = frame.counts;
   state.latency = frame.latency;
   // A route's first request adds its filter, so the names in use are compared.
-  const used = () => inUse(state.models).map((model) => model.name).join();
+  const used = () => JSON.stringify(inUse(state.models).map((model) => model.name));
   const names = used();
   state.models = frame.models;
   if (names !== used()) renderModes();
@@ -563,9 +563,9 @@ window.addEventListener("hashchange", () => {
 function paletteCommands() {
   const commands = [
     ...VIEWS.map((view) => ({ name: `Go to ${view}`, hint: "view", run: () => go(view) })),
-    { name: "Filter: all", hint: "e / m", run: () => ctx.setMode("all") },
-    { name: "Filter: trouble", hint: "e", run: () => ctx.setMode("trouble") },
-    ...inUse(state.models).map((model) => ({ name: `Filter: ${displayModel(model.name)}`, hint: model.name, run: () => ctx.setMode(model.name) })),
+    { name: "Filter: all", hint: "e / m", run: () => ctx.setMode(ALL) },
+    { name: "Filter: trouble", hint: "e", run: () => ctx.setMode(TROUBLE) },
+    ...inUse(state.models).map((model) => ({ name: `Filter: ${modeLabel(model.name)}`, hint: model.name, run: () => ctx.setMode(model.name) })),
     { name: "Search events", hint: "/", run: () => focusSearch() },
     { name: "Clear the search", hint: "search", run: () => ctx.setQuery("") },
     { name: `${state.showBackground ? "Hide" : "Show"} background requests and aborts`, hint: "b", run: () => ctx.toggleBackground() },
@@ -678,7 +678,7 @@ document.addEventListener("keydown", (event) => {
       const event = seq != null ? state.events.get(seq) : null;
       if (event) ctx.openDetail({ type: "event", seq });
     },
-    e: () => ctx.setMode(state.filterMode === "trouble" ? "all" : "trouble"),
+    e: () => ctx.setMode(state.filterMode === TROUBLE ? ALL : TROUBLE),
     m: () => ctx.setMode(nextMode(state.filterMode, inUse(state.models).map((model) => model.name))),
     b: () => ctx.toggleBackground(),
     t: () => ctx.setScale(SCALES[(SCALES.indexOf(state.scale) + 1) % SCALES.length]),

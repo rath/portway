@@ -6,7 +6,7 @@ import { displayModel, aliasRevision } from "../modelnames.js";
 import { $, fill, h } from "../dom.js";
 import { drawBars, drawTraffic } from "../charts.js";
 import { Widths, handWidth, parseHand, rowCells, shown, template } from "../eventtable.js";
-import { inUse } from "../filter.js";
+import { ALL, inUse, modeLabel } from "../filter.js";
 import { describe } from "../flights.js";
 import { human, humanTime, maybeTime, ratio, span, uptime } from "../format.js";
 import * as prefs from "../prefs.js";
@@ -155,7 +155,7 @@ export function renderModels(ctx) {
       [model.status, "dim"],
     ];
     const selected = state.filterMode === model.name;
-    const toggle = () => ctx.setMode(selected ? "all" : model.name);
+    const toggle = () => ctx.setMode(selected ? ALL : model.name);
     return h("tr", {
       class: "clickable",
       tabindex: "0",
@@ -565,7 +565,7 @@ export class EventList {
     fill(position, state.follow
       ? h("span", { class: "follow", text: "Following" })
       : h("span", { class: "paused", text: below > 0 ? `Paused · ${below} below` : "Paused" }));
-    const mode = state.filterMode === "all" ? "" : ` · ${state.filterMode === "trouble" ? "trouble" : displayModel(state.filterMode)}`;
+    const mode = state.filterMode === ALL ? "" : ` · ${modeLabel(state.filterMode)}`;
     $("#counts").textContent = `${length} lines${mode}${state.query ? ` · “${state.query}”` : ""}`;
   }
 }

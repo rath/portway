@@ -232,10 +232,20 @@ export function compile(query, { showBackground = false } = {}) {
   };
 }
 
-/** The TUI's cycle filter: "all", "trouble", or an upstream's name. */
+// Every nonempty string, including "all" and "trouble", can be a route ID.
+export const ALL = Symbol("all");
+export const TROUBLE = Symbol("trouble");
+
+export function modeLabel(mode) {
+  if (mode === ALL) return "all";
+  if (mode === TROUBLE) return "trouble";
+  const label = displayModel(mode);
+  return label === "all" || label === "trouble" ? `upstream ${label}` : label;
+}
+
 export function modeAccepts(mode, event) {
-  if (mode === "all") return true;
-  if (mode === "trouble") return event.trouble;
+  if (mode === ALL) return true;
+  if (mode === TROUBLE) return event.trouble;
   return event.kind === "request" && event.upstream === mode;
 }
 
@@ -251,8 +261,8 @@ export function inUse(models) {
 
 /** `all -> trouble` and then once through the upstreams (tui::State::cycle_filter). */
 export function nextMode(mode, models) {
-  if (mode === "all") return "trouble";
-  if (mode === "trouble") return models[0] ?? "all";
+  if (mode === ALL) return TROUBLE;
+  if (mode === TROUBLE) return models[0] ?? ALL;
   const at = models.indexOf(mode);
-  return at >= 0 && at + 1 < models.length ? models[at + 1] : "all";
+  return at >= 0 && at + 1 < models.length ? models[at + 1] : ALL;
 }
