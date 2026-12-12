@@ -17,7 +17,7 @@ use std::{
 
 pub const ERROR_HEADER: &str = "x-portway-decode-error";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReceiverConfig {
     /// Standalone forwarding policy; embedding users apply it to their forwarder.
@@ -202,16 +202,35 @@ impl Acknowledgement {
 }
 impl Receiver {
     pub fn new(config: ReceiverConfig) -> Result<Arc<Self>, String> {
-        config.validate()?;
         let slots = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(4)
             .clamp(2, 16);
+        Self::with_slots(config, Arc::new(tokio::sync::Semaphore::new(slots)))
+    }
+
+    /// Keep the current dictionaries and counters unless decoder limits change.
+    /// In-flight decodes can finish under the old limits, sharing the same
+    /// concurrency bound with the replacement.
+    pub fn reconfigured(self: &Arc<Self>, mut config: ReceiverConfig) -> Result<Arc<Self>, String> {
+        // Only the forwarder uses the origin policy.
+        config.origin_compression = self.config.origin_compression.clone();
+        if config == self.config {
+            return Ok(Arc::clone(self));
+        }
+        Self::with_slots(config, Arc::clone(&self.inflate_slots))
+    }
+
+    fn with_slots(
+        config: ReceiverConfig,
+        inflate_slots: Arc<tokio::sync::Semaphore>,
+    ) -> Result<Arc<Self>, String> {
+        config.validate()?;
         Ok(Arc::new(Self {
             config,
             store: Mutex::default(),
             counters: Counters::default(),
-            inflate_slots: Arc::new(tokio::sync::Semaphore::new(slots)),
+            inflate_slots,
         }))
     }
     pub fn capabilities(&self) -> Response<OutBody> {
@@ -549,6 +568,37 @@ pub(crate) fn decode_probe(raw: &[u8], encoding: &str) -> Result<Bytes, DecodeEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_preserves_compatible_decoders_and_shares_the_worker_limit() {
+        let receiver = Receiver::new(ReceiverConfig::default()).unwrap();
+        let mut config = ReceiverConfig::default();
+        config.origin_compression.mode = crate::origin::OriginCompressionMode::Auto;
+        let same = receiver.reconfigured(config.clone()).unwrap();
+        assert!(Arc::ptr_eq(&receiver, &same));
+
+        config.dictionary_bytes = 0;
+        let replacement = receiver.reconfigured(config.clone()).unwrap();
+        assert!(!Arc::ptr_eq(&receiver, &replacement));
+        assert!(Arc::ptr_eq(
+            &receiver.inflate_slots,
+            &replacement.inflate_slots
+        ));
+        assert!(
+            receiver
+                .capabilities()
+                .headers()
+                .contains_key(dict::ADVERTISE_HEADER)
+        );
+        assert!(
+            !replacement
+                .capabilities()
+                .headers()
+                .contains_key(dict::ADVERTISE_HEADER)
+        );
+        config.max_body_bytes = 0;
+        assert!(receiver.reconfigured(config).is_err());
+    }
 
     #[tokio::test]
     async fn cancelled_decodes_hold_their_slots_until_workers_finish() {

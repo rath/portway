@@ -9,21 +9,31 @@
 //! longer names — or refuse to price one it just added.
 use std::sync::Arc;
 
-use portway_core::Router;
+use portway_core::{Receiver, Router};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::cli::Args;
 use crate::config::{Config, Prices};
 
 /// What the listener reads on every request; swapped whole on a reload.
-pub type RouterCell = Arc<RwLock<Arc<Router>>>;
+pub type RouterCell = Arc<RwLock<Routing>>;
+
+/// A request must use one configuration from decoding through routing.
+#[derive(Clone)]
+pub struct Routing {
+    pub router: Arc<Router>,
+    pub receiver: Option<Arc<Receiver>>,
+}
 
 /// What a dashboard reads when it turns tokens into money. Swapped whole, by
 /// the same reload that swaps the router.
 pub type PricesCell = Arc<RwLock<Arc<Prices>>>;
 
-pub fn cell(router: &Arc<Router>) -> RouterCell {
-    Arc::new(RwLock::new(Arc::clone(router)))
+pub fn cell(router: &Arc<Router>, receiver: Option<Arc<Receiver>>) -> RouterCell {
+    Arc::new(RwLock::new(Routing {
+        router: Arc::clone(router),
+        receiver,
+    }))
 }
 
 pub fn prices(prices: &Prices) -> PricesCell {
@@ -31,8 +41,8 @@ pub fn prices(prices: &Prices) -> PricesCell {
 }
 
 /// The router requests are routed to right now.
-pub async fn current(cell: &RouterCell) -> Arc<Router> {
-    Arc::clone(&*cell.read().await)
+pub async fn current(cell: &RouterCell) -> Routing {
+    cell.read().await.clone()
 }
 
 /// The prices a request is billed against right now.
@@ -53,11 +63,23 @@ pub async fn reload(
     let _one_at_a_time = RELOADING.lock().await;
     let config = Config::load(args)?;
     let next = config.router(args.mode)?;
-    next.inherit_origin_state(&*current(cell).await);
+    let previous = current(cell).await;
+    let receiver = previous
+        .receiver
+        .map(|decoder| decoder.reconfigured(config.receiver))
+        .transpose()?;
+    next.inherit_origin_state(&previous.router);
     next.negotiate_all().await;
     let routes = next.routes().len();
-    *prices.write().await = Arc::new(config.prices);
+    // Take both locks before changing anything, even if the caller cancels
+    // while waiting for a reader.
+    let mut routing = cell.write().await;
+    let mut prices = prices.write().await;
+    *prices = Arc::new(config.prices);
     aliases.set(config.model_aliases);
-    *cell.write().await = next;
+    *routing = Routing {
+        router: next,
+        receiver,
+    };
     Ok(routes)
 }

@@ -211,7 +211,6 @@ async fn run(
     _settings: Settings,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let router = startup_or_fail(daemon, config.router(args.mode))?;
-    let router_state = control::cell(&router);
     let prices_state = control::prices(&config.prices);
     let aliases_state = portway::aliases::Shared::new(config.model_aliases.clone());
     #[cfg(feature = "tui")]
@@ -226,6 +225,7 @@ async fn run(
             .then(|| portway_core::Receiver::new(config.receiver.clone()))
             .transpose(),
     )?;
+    let router_state = control::cell(&router, decoder);
 
     // Bound before the probes: a taken port has to fail before the dashboard
     // takes the screen, and requests that arrive during negotiation then wait
@@ -374,7 +374,7 @@ async fn run(
         // going away, and ends the process the orderly way.
         let hangup = daemon.is_none();
         tokio::select! {
-            () = negotiated_serving(&router, listener, router_state, decoder) => {}
+            () = negotiated_serving(router, listener, router_state) => {}
             () = recv_signal(&mut term) => {
                 logfmt::info("stopping");
             }
@@ -423,7 +423,7 @@ async fn run(
 
         logfmt::info(&banner);
         tokio::select! {
-            () = negotiated_serving(&router, listener, router_state, decoder) => {}
+            () = negotiated_serving(router, listener, router_state) => {}
             _ = quit => {}
             () = terminate_tui() => {}
         }
@@ -721,27 +721,19 @@ async fn hung_up() {
 /// meantime, with no handler installed yet, killed the process outright:
 /// no recorder flush, no pid file removed, no console told.
 async fn negotiated_serving(
-    router: &portway::router::Router,
+    router: Arc<portway::router::Router>,
     listener: tokio::net::TcpListener,
     cell: RouterCell,
-    receiver: Option<Arc<portway_core::Receiver>>,
 ) {
     router.negotiate_all().await;
-    serving(listener, cell, receiver).await;
-}
-
-async fn serving(
-    listener: tokio::net::TcpListener,
-    router: RouterCell,
-    receiver: Option<Arc<portway_core::Receiver>>,
-) {
-    let telemetry = Arc::clone(control::current(&router).await.telemetry());
+    let telemetry = Arc::clone(router.telemetry());
+    drop(router);
     server::serve_with(listener, telemetry, move |request| {
-        let router = Arc::clone(&router);
-        let receiver = receiver.clone();
+        let cell = Arc::clone(&cell);
         async move {
+            let control::Routing { router, receiver } = control::current(&cell).await;
             let Some(receiver) = receiver else {
-                return control::current(&router).await.handle(request).await;
+                return router.handle(request).await;
             };
             if request.method() == http::Method::GET
                 && request.uri().path() == portway::router::HEALTH_PATH
@@ -754,14 +746,11 @@ async fn serving(
             if request.method() == http::Method::GET
                 && request.uri().path() == portway::router::STATS_PATH
             {
-                let upstreams = {
-                    let current = control::current(&router).await;
-                    current
-                        .routes()
-                        .iter()
-                        .map(|(n, f)| (n.clone(), f.snapshot()))
-                        .collect::<serde_json::Map<String, serde_json::Value>>()
-                };
+                let upstreams = router
+                    .routes()
+                    .iter()
+                    .map(|(n, f)| (n.clone(), f.snapshot()))
+                    .collect::<serde_json::Map<String, serde_json::Value>>();
                 return portway::relay::json_response(
                     http::StatusCode::OK,
                     serde_json::json!({"upstreams":upstreams,"receiver":receiver.snapshot()}),
@@ -769,13 +758,7 @@ async fn serving(
             }
             receiver
                 .handle(request, move |request| {
-                    let router = Arc::clone(&router);
-                    async move {
-                        control::current(&router)
-                            .await
-                            .handle(request.map(http_body_util::Full::new))
-                            .await
-                    }
+                    router.handle(request.map(http_body_util::Full::new))
                 })
                 .await
         }

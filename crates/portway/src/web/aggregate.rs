@@ -303,7 +303,7 @@ fn sample(shared: &Shared, feed: &Feed) {
         Feed::Live(cell) => {
             // Never wait on a reload in progress: the old router is still a
             // fine sample until the new one is published.
-            let router = cell.try_read().map(|router| Arc::clone(&router)).ok();
+            let router = cell.try_read().map(|state| Arc::clone(&state.router)).ok();
             let mut inner = shared.inner.lock().expect("web board");
             let Some(router) = router.or_else(|| inner.router.clone()) else {
                 return;

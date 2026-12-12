@@ -481,22 +481,22 @@ impl Drop for Cleanup {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn receiver_reload_applies_origin_compression_without_restarting_decoder() {
+async fn receiver_reload_updates_origin_policy_and_decoder_limits_together() {
     let origin = upstream(Health::JsonBare, Reply::RejectEncoded).await;
     let dir = data_dir("reload-origin");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("receive.toml");
-    let write = |mode: &str| {
+    let write = |mode: &str, limits: &str| {
         std::fs::write(
             &path,
             format!(
-                "upstream={:?}\n[receiver.origin_compression]\nmode={mode:?}\n",
+                "upstream={:?}\n{limits}\n[receiver.origin_compression]\nmode={mode:?}\n",
                 origin.base
             ),
         )
         .unwrap();
     };
-    write("off");
+    write("off", "");
     let port = free_port();
     let launched = Command::new(BIN)
         .arg("receive")
@@ -518,8 +518,8 @@ async fn receiver_reload_applies_origin_compression_without_restarting_decoder()
     let body = Bytes::from("reload receiver ".repeat(1000));
     assert_eq!(client.post("/v1/messages", body.clone()).await.status, 200);
     assert!(!origin.calls()[0].has("content-encoding"));
-    for mode in ["auto", "off"] {
-        write(mode);
+    let reload = async |mode: &str, limits: &str| {
+        write(mode, limits);
         assert!(oneshot(&dir, "--reload").status.success());
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -532,6 +532,9 @@ async fn receiver_reload_applies_origin_compression_without_restarting_decoder()
         })
         .await
         .unwrap();
+    };
+    for mode in ["auto", "off"] {
+        reload(mode, "").await;
         assert_eq!(client.post("/v1/messages", body.clone()).await.status, 200);
     }
     let calls = origin.calls();
@@ -540,6 +543,19 @@ async fn receiver_reload_applies_origin_compression_without_restarting_decoder()
     assert!(!calls[2].has("content-encoding"));
     assert!(!calls[3].has("content-encoding"));
     assert_eq!(origin.probes(), 0);
+
+    // Once the new origin policy is visible, both limits must be in effect.
+    reload(
+        "auto",
+        "[receiver]\ndictionary_bytes=0\nmax_body_bytes=8192\n\
+         min_dictionary_bytes=1024\nmax_dictionary_bytes=8192",
+    )
+    .await;
+    let capabilities = client.get("/__portway/capabilities").await;
+    assert_eq!(capabilities.status, 200);
+    assert_eq!(capabilities.header("x-request-dictionary"), None);
+    assert_eq!(client.post("/v1/messages", body).await.status, 413);
+    assert_eq!(origin.calls().len(), 4);
 }
 
 /// A daemon told to stop while it is still negotiating with an upstream that

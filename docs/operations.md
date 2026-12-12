@@ -61,8 +61,11 @@ foreground server has no daemon pid file, so check its HTTP health instead.
 ## Apply configuration changes
 
 Model additions, destination changes, price changes, and compression settings
-can be applied with `--reload` in daemon mode. Listener host/port changes still
-require a restart because the socket is already bound.
+can be applied with `--reload` in daemon mode. On a receiver, changing a
+decoder limit (body, window, or dictionary settings) starts a fresh dictionary
+store and resets the decoder counters. Changing only the upstream routes or
+origin compression keeps them. Each request finishes with the routing and
+decoder settings it started with. Restart to change the listener host or port.
 For a daemon using the default runtime directory:
 
 ```sh
