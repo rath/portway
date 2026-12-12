@@ -31,7 +31,8 @@ const AGGREGATE: &str = "SELECT
     TOTAL(body_len),
     TOTAL(wire_len),
     TOTAL(received),
-    TOTAL(received_wire)
+    TOTAL(received_wire),
+    TOTAL(body_len) FILTER (WHERE wire_len > 0)
   FROM requests
   WHERE ts_unix >= ?1 AND ts_unix <= ?2 AND (?3 IS NULL OR model = ?3)
   GROUP BY model
@@ -106,10 +107,9 @@ impl Row {
         }
     }
 
-    /// The `up saved` column: `-` without a body, else the whole percent saved.
+    /// Count only bodies with a wire measurement. A failed dial saves nothing.
     pub fn saved(&self) -> String {
-        let Aggregate { body, wire, .. } = self.counts;
-        percent_saved(body, wire)
+        percent_saved(self.counts.uploaded_raw, self.counts.wire)
     }
 
     /// The `down saved` column: the same figure for the answers, on the hop
@@ -237,6 +237,8 @@ pub struct Aggregate {
     pub truncated: i64,
     pub reused: i64,
     pub body: i64,
+    /// Original size of the bodies that reached the upload phase.
+    uploaded_raw: i64,
     pub wire: i64,
     pub received: i64,
     pub received_wire: i64,
@@ -275,6 +277,7 @@ fn load_aggregates(
                 wire: total_i64(row, 9)?,
                 received: total_i64(row, 10)?,
                 received_wire: total_i64(row, 11)?,
+                uploaded_raw: total_i64(row, 12)?,
             })
         })
         .map_err(db_error)?;
@@ -385,6 +388,7 @@ fn totals(aggregates: &[Aggregate]) -> Aggregate {
         truncated: 0,
         reused: 0,
         body: 0,
+        uploaded_raw: 0,
         wire: 0,
         received: 0,
         received_wire: 0,
@@ -398,6 +402,7 @@ fn totals(aggregates: &[Aggregate]) -> Aggregate {
         total.truncated = total.truncated.saturating_add(row.truncated);
         total.reused = total.reused.saturating_add(row.reused);
         total.body = total.body.saturating_add(row.body);
+        total.uploaded_raw = total.uploaded_raw.saturating_add(row.uploaded_raw);
         total.wire = total.wire.saturating_add(row.wire);
         total.received = total.received.saturating_add(row.received);
         total.received_wire = total.received_wire.saturating_add(row.received_wire);
@@ -741,6 +746,41 @@ mod tests {
         assert_eq!(percent_saved(1_024, 0), "-");
         assert_eq!(percent_saved(1_024, 1), "99%");
         assert_eq!(percent_saved(1_024, 1_025), "0%");
+    }
+
+    #[test]
+    fn savings_compare_only_transmitted_bodies_even_when_a_dial_fails() {
+        let dir = dir("mixed-uploads");
+        let store = store::spawn(&dir, 0).unwrap();
+        let sender = store.sender();
+        let mut identity = record("plain", 504, false);
+        identity.wire_len = identity.body_len;
+        identity.coding = Coding::None;
+        let unsent = |model| RequestRecord {
+            wire_len: 0,
+            upload: None,
+            ..record(model, 502, false)
+        };
+        for request in [
+            record("mixed", 200, true),
+            unsent("mixed"),
+            unsent("offline"),
+            identity,
+        ] {
+            sender.send(Event::Request(Arc::new(request))).unwrap();
+        }
+        store.shutdown();
+
+        let report = load(&dir.join(store::DB_FILE), Duration::from_secs(3600), None).unwrap();
+        let text = render_text(&report);
+        // A dial failure still counts towards raw traffic. A response timeout
+        // after the upload still counts towards savings, whatever the status.
+        assert_eq!(&rows(&text, "mixed")[1][1..4], ["4KB", "0.5KB", "75%"]);
+        assert_eq!(&rows(&text, "offline")[1][1..4], ["2KB", "0B", "-"]);
+        assert_eq!(&rows(&text, "plain")[1][1..4], ["2KB", "2KB", "0%"]);
+        let total = report.total.unwrap();
+        assert_eq!((total.counts.body, total.counts.wire), (8192, 2560));
+        assert_eq!(total.saved(), "37%");
     }
 
     #[test]

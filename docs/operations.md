@@ -23,7 +23,10 @@ portway --data-dir /path/to/runtime --report --since 30m
 ```
 
 The text report shows request totals, transferred bytes, timings, and recent
-trouble. It does not load TOML or calculate prices. Use the TUI's usage view for
+trouble. `up raw` includes every request body. `up saved` compares wire bytes
+with the original size of bodies sent upstream. A failed connection before
+upload contributes to `up raw` only. A timeout after upload counts in both.
+The report does not load TOML or calculate prices. Use the TUI's usage view for
 token and cost estimates, passing the configuration containing your prices.
 
 In that view, no reported usage, missing cache detail, and an unpriced model are
