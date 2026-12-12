@@ -140,6 +140,22 @@ tag it was built from: a tagged commit prints `0.1.0`, a commit five past it
    update the comparison links at the bottom.
 3. Commit as `chore(release): X.Y.Z`, then tag that commit with
    `git tag -a vX.Y.Z -m "Portway X.Y.Z"` and push both.
+4. After the Release workflow succeeds, publish both crates to
+   [crates.io](https://crates.io/crates/portway) from the tagged commit with a
+   clean tree. `cargo publish` orders them itself, `portway-core` first:
+
+   ```sh
+   cargo publish --workspace --locked --dry-run
+   cargo publish --workspace --locked
+   ```
+
+   A published version is permanent: it can be yanked, never replaced. Fix a
+   mistake with a new patch release.
+
+Each crate has its own `README.md`, which is its page on crates.io; the one in
+`crates/portway-core` is also that crate's documentation, and its examples run
+as doctests. Use absolute URLs in both, because crates.io resolves a relative
+link against the crate's directory rather than the repository root.
 
 ## License
 
