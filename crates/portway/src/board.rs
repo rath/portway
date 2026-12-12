@@ -330,8 +330,8 @@ impl Board {
     }
 
     /// One replayed request, added to the upstream it went to. The fields the
-    /// running process keeps in memory — in flight, idle connections, whether
-    /// a dictionary is in use — stay at zero: no row can carry them.
+    /// running process keeps in memory — in flight and idle connections —
+    /// stay at zero. A recorded upload can only show its observed coding.
     fn tally_upstream(&mut self, record: &RequestRecord) {
         let view = self
             .upstreams_tally
@@ -351,12 +351,13 @@ impl Board {
         if record.status >= 500 {
             view.upstream_errors = view.upstream_errors.saturating_add(1);
         }
-        // What the model is doing now, which is what the column is for.
-        if record.body_len > 0 || view.coding == Coding::None {
-            view.coding = record.coding;
-            if record.coding == Coding::Dcz {
-                view.dict = true;
-            }
+        // DCZ is a per-request variant of zstd. A bodiless lookup or an
+        // attempt that failed before upload tells us nothing about coding.
+        if record.wire_len > 0 {
+            (view.coding, view.dict) = match record.coding {
+                Coding::Dcz => (Coding::Zstd, true),
+                coding => (coding, false),
+            };
         }
     }
 
@@ -463,10 +464,11 @@ pub fn mean(samples: &VecDeque<f64>) -> Option<f64> {
 
 /// `zstd+dcz`, `zstd`, or `identity`: what a model's uploads go out as.
 pub fn coding_label(coding: Coding, dict: bool) -> String {
-    match coding.name() {
-        Some(name) if dict => format!("{name}+dcz"),
-        Some(name) => name.to_string(),
-        None => "identity".to_string(),
+    match coding {
+        // Older attached consoles send the per-request coding here.
+        Coding::Dcz => "zstd+dcz".into(),
+        Coding::Zstd if dict => "zstd+dcz".into(),
+        _ => coding.name().unwrap_or("identity").into(),
     }
 }
 
@@ -763,6 +765,21 @@ mod tests {
         assert_eq!(view.upstream_errors, 1);
         assert_eq!(view.wire_bytes, 1_024);
         assert_eq!(view.coding, Coding::Zstd);
+
+        for (coding, wire_len, expected) in [
+            (Coding::Dcz, 256, "zstd+dcz"),
+            (Coding::Gzip, 0, "zstd+dcz"),
+            (Coding::Gzip, 1_024, "gzip"),
+            (Coding::Dcz, 256, "zstd+dcz"),
+            (Coding::Zstd, 1_024, "zstd"),
+            (Coding::None, 4_096, "identity"),
+        ] {
+            let mut request = record(if wire_len == 0 { 502 } else { 200 }, wire_len);
+            request.coding = coding;
+            board.tally_upstream(&request);
+            let view = &board.upstreams_tally["codex"];
+            assert_eq!(coding_label(view.coding, view.dict), expected);
+        }
     }
 
     #[test]
@@ -847,6 +864,8 @@ mod tests {
             ("POST /other/not-models:generateContent".to_string(), false)
         );
         assert_eq!(coding_label(Coding::Zstd, true), "zstd+dcz");
+        assert_eq!(coding_label(Coding::Dcz, true), "zstd+dcz");
+        assert_eq!(coding_label(Coding::Gzip, true), "gzip");
         assert_eq!(coding_label(Coding::None, true), "identity");
     }
 
