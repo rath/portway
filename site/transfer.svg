@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 550" preserveAspectRatio="none" fill="none" stroke="#183aff">
+  <style>
+    /* The dashes follow the filaments once, then settle at their static offsets. */
+    .packets { stroke-width: 10; stroke-dasharray: 10 179 7 108 12 275; }
+    .packets .fine { stroke-width: 6; stroke-dasharray: 6 113 5 79 8 223; }
+    .packets .sparse { stroke-width: 14; stroke-dasharray: 14 331 12 251; }
+    @media (prefers-reduced-motion: no-preference) {
+      .packets use { animation: stream 4.6s cubic-bezier(.16,.55,.4,1) backwards; }
+      @keyframes stream { from { stroke-dashoffset: 560; } }
+    }
+  </style>
+  <defs>
+    <!-- Shared control points at the sender bring the paths into one bundle. -->
+    <g id="filaments">
+      <path id="a" d="M-20 8 C105 6 188 150 322 136 S484 102 614 184 S736 273 896 276"/>
+      <path id="b" d="M-20 61 C139 27 213 170 334 143 S505 130 631 200 S732 277 896 281"/>
+      <path id="c" d="M-20 95 C100 61 234 148 337 175 S493 109 629 201 S730 278 896 291"/>
+      <path id="d" d="M-20 139 C147 42 221 155 353 191 S480 117 609 195 S760 286 896 286"/>
+      <path id="e" d="M-20 182 C138 124 230 99 390 213 S514 143 634 220 S764 271 896 296"/>
+      <path id="f" d="M-20 222 C120 110 165 146 317 224 S507 176 607 249 S774 266 896 293"/>
+      <path id="g" d="M-20 270 C129 96 199 139 362 231 S522 209 642 266 S749 291 896 305"/>
+      <path id="h" d="M-20 310 C177 192 214 192 355 253 S491 322 613 287 S762 296 896 302"/>
+      <path id="i" d="M-20 335 C134 382 256 187 387 254 S533 360 638 318 S756 298 896 308"/>
+      <path id="j" d="M-20 362 C108 418 229 244 364 273 S570 390 665 338 S772 310 896 309"/>
+      <path id="k" d="M-20 419 C216 461 226 244 395 315 S584 438 686 354 S773 326 896 313"/>
+      <path id="l" d="M-20 465 C171 528 247 340 408 353 S572 443 709 359 S790 330 896 320"/>
+      <path d="M-20 486 C175 573 256 350 417 373 S585 446 704 364 S790 343 896 320"/>
+    </g>
+    <g id="fan">
+      <use href="#filaments"/>
+      <use href="#filaments" transform="matrix(1 -.007 0 1 0 6)"/>
+      <use href="#filaments" transform="matrix(1 -.014 0 1 0 12)"/>
+      <use href="#filaments" transform="matrix(1 -.021 0 1 0 18)"/>
+    </g>
+    <g id="out">
+      <path id="m" d="M931 302 C1082 302 1123 256 1248 274 S1480 287 1620 254"/>
+      <path id="n" d="M931 302 C1051 318 1143 278 1280 304 S1464 325 1620 297"/>
+      <path id="o" d="M931 302 C1155 308 1194 331 1347 347 S1480 351 1620 328"/>
+    </g>
+  </defs>
+  <use href="#fan" opacity=".74" stroke-width="1.05"/>
+  <use href="#fan" transform="matrix(1 -.026 0 1 0 24)" opacity=".55"/>
+  <use href="#out" stroke-width="1.6"/>
+  <g class="packets" stroke="#0a32ff">
+    <use href="#a" stroke-dashoffset="-128"/>
+    <use href="#b" stroke-dashoffset="-61" class="sparse"/>
+    <use href="#c" stroke-dashoffset="17" class="fine"/>
+    <use href="#d" stroke-dashoffset="-4"/>
+    <use href="#e" stroke-dashoffset="137" class="fine"/>
+    <use href="#f" stroke-dashoffset="-227" class="sparse"/>
+    <use href="#g" stroke-dashoffset="84"/>
+    <use href="#h" stroke-dashoffset="-53" class="fine"/>
+    <use href="#i" stroke-dashoffset="-93"/>
+    <use href="#j" stroke-dashoffset="-25" class="sparse"/>
+    <use href="#k" stroke-dashoffset="23" class="fine"/>
+    <use href="#l" stroke-dashoffset="-158"/>
+    <use href="#m" stroke-dasharray="10 475" stroke-dashoffset="-65"/>
+    <use href="#n" stroke-dasharray="11 324" stroke-dashoffset="120"/>
+    <use href="#o" stroke-dasharray="11 620" stroke-dashoffset="235"/>
+  </g>
+</svg>

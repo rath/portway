@@ -1,0 +1,45 @@
+/* To rebuild the social previews, serve the repo on loopback so logo masks
+   and fonts load from the same origin. From the root, run
+     python3 -m http.server 8000 --bind 127.0.0.1
+   In a second terminal, run
+     for lang in '' -ko -ja -zh; do
+       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new \
+         --hide-scrollbars --window-size=1200,630 --virtual-time-budget=8000 \
+         --screenshot="site/og${lang}.png" "http://127.0.0.1:8000/scripts/og-card${lang}.html"
+     done
+*/
+@import url("../site/style.css");
+
+html, body { width: 1200px; height: 630px; overflow: hidden; }
+header, .totals {
+  margin-inline: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+header { height: 100px; font-size: 25px; font-weight: 700; }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: .35em;
+  font-size: 36px;
+  font-weight: 800;
+  letter-spacing: -.04em;
+}
+
+h1 { font-size: 84px; text-align: center; }
+html:not(:lang(en)) h1 { font-size: 75px; line-height: 1.16; }
+h1 span { display: block; color: var(--wire); }
+.stream { position: absolute; inset: 242px 0 auto; height: 284px; }
+.chip { width: 268px; }
+
+.totals {
+  position: absolute;
+  inset: 536px 0 0;
+  border-top: 1px solid var(--rule);
+  letter-spacing: -.025em;
+}
+.totals div { display: flex; align-items: baseline; gap: 16px; }
+dt { font-size: 25px; font-weight: 650; color: var(--ink-dim); }
+dd { font-size: 38px; font-weight: 800; }
+.totals div:last-child > * { color: var(--wire); }

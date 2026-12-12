@@ -10,8 +10,8 @@ const file = (path) => new URL(`../site${path.replace(/\/$/, "/index.html")}`, i
 
 // The authored pages use quoted values and explicit closing tags. Track the
 // enclosing elements so a hidden container also hides its controls and images.
-function elements(path) {
-  const html = readFileSync(file(path), "utf8").replace(/<!--[\s\S]*?-->/g, "");
+function elements(path, source = file(path)) {
+  const html = readFileSync(source, "utf8").replace(/<!--[\s\S]*?-->/g, "");
   const tags = [];
   const stack = [];
   for (const match of html.matchAll(/<(\/?)([\w-]+)((?:"[^"]*"|'[^']*'|[^"'<>])*)>/g)) {
@@ -39,6 +39,9 @@ function elements(path) {
 }
 
 const { body, zstd, wire } = SESSION;
+const total = series => series.reduce((a, b) => a + b, 0);
+const totalLabel = sum => sum >= 2 ** 20 ? `${(sum / 2 ** 20).toFixed(1)} MiB` : `${Math.round(sum / 1024)} KiB`;
+
 // The site omits the README's per-turn percentage and retains session savings.
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 const measured = readme.split("## Measured\n")[1].split("\n### ")[0]
@@ -47,6 +50,17 @@ const measured = readme.split("## Measured\n")[1].split("\n### ")[0]
     const [, context, raw, compressed, delta, , saved] = line.split("|").map(cell => cell.trim());
     return [context, raw, compressed, delta, saved];
   });
+
+test("local fonts, marks and artwork referenced by the stylesheet exist", () => {
+  const stylesheet = file("/style.css");
+  const css = readFileSync(stylesheet, "utf8");
+  for (const [, ref] of css.matchAll(/url\("([^"]+)"\)/g)) {
+    const asset = new URL(ref, stylesheet);
+    if (asset.protocol !== "file:") continue;
+    const info = statSync(asset);
+    assert.ok(info.isFile() && info.size > 0, ref);
+  }
+});
 
 test("benchmark covers 40 growing requests, starting with a zstd seed", () => {
   for (const series of [body, zstd, wire]) {
@@ -108,15 +122,49 @@ for (const [lang, path] of Object.entries(locales)) {
     }
   });
 
+  test(`${lang} hero compares measured uploads and links to the benchmark and setup`, () => {
+    const hero = required("hero", t => t.name === "section" && t.attrs["aria-labelledby"] === "hero-title");
+    const visible = t => t.parents.includes(hero) && !t.hidden;
+    for (const key of ["body", "wire"]) {
+      const value = required(`hero ${key}`, t => visible(t) && t.attrs["data-upload"] === key);
+      assert.equal(value.text, totalLabel(total(SESSION[key])), key);
+    }
+    for (const href of ["#monitor", "#try"]) {
+      required(`hero link to ${href}`, t => visible(t) && t.name === "a" && t.attrs.href === href);
+    }
+  });
+
+  test(`${lang} social preview matches the localized page and benchmark`, () => {
+    const suffix = lang === "en" ? "" : `-${lang.split("-")[0]}`;
+    const name = `og-card${suffix}.html`;
+    const card = elements(name, new URL(name, import.meta.url));
+    assert.equal(card.find(t => t.name === "html")?.attrs.lang, lang);
+    assert.equal(card.find(t => t.name === "h1")?.text, required("title", t => t.name === "h1").text);
+    const values = [body, zstd, wire].map(series => totalLabel(total(series)));
+    assert.deepEqual(card.filter(t => t.name === "dd").map(t => t.text), values);
+
+    const meta = key => required(key, t => t.attrs.property === key).attrs.content;
+    for (const value of values) assert.ok(meta("og:image:alt").includes(value), value);
+    const image = resolve(meta("og:image"));
+    assert.equal(image.href, `${origin}/og${suffix}.png`);
+    const png = readFileSync(file(image.pathname));
+    assert.equal(png.toString("ascii", 12, 16), "IHDR");
+    assert.equal(png.readUInt32BE(16), Number(meta("og:image:width")));
+    assert.equal(png.readUInt32BE(20), Number(meta("og:image:height")));
+  });
+
   test(`${lang} static totals and final request match the benchmark`, () => {
+    const headline = required("benchmark headline", t => t.attrs.id === "benchmark-title" && !t.hidden);
+    const savings = 100 * (1 - total(wire) / total(body));
+    assert.ok(headline.text.includes(`${savings.toFixed(1)}%`), headline.text);
     const chart = required("chart", t => "data-plot" in t.attrs && !t.hidden);
     const fallback = required("chart fallback", t => t.name === "noscript" && t.parents.includes(chart) && !t.hidden);
     const { format } = new Intl.NumberFormat(lang);
     const numbers = text => text.match(/\d+(?:,\d{3})*/g) ?? [];
     for (const [key, series] of Object.entries(SESSION)) {
-      const sum = series.reduce((a, b) => a + b);
+      const sum = total(series);
       const counter = required(key, t => t.attrs["data-counter"] === key && !t.hidden);
-      const expected = sum >= 2 ** 20 ? `${(sum / 2 ** 20).toFixed(1)} MiB` : `${Math.round(sum / 1024)} KiB`;
+      const expected = totalLabel(sum);
       assert.equal(counter.text, expected, key);
       assert.ok(chart.attrs["aria-label"]?.includes(expected), `missing ${key} total in chart label`);
       assert.ok(numbers(fallback.text).includes(format(sum)), `missing ${key} total in noscript`);
@@ -161,12 +209,14 @@ for (const [lang, path] of Object.entries(locales)) {
       assert.equal(resolve(img.attrs.src).href, resolve(link.attrs.href).href);
     }
     const installs = tags.filter(t => "data-install" in t.attrs);
-    assert.ok(installs.length);
-    for (const block of installs) {
+    const commands = installs.map(block => {
       const code = required("command", t => t.parents.includes(block) && t.name === "code");
       assert.ok(!code.hidden && code.text);
       assert.ok(required("copy button", t => t.parents.includes(block) && "data-copy" in t.attrs).hidden);
-    }
+      return code.text;
+    });
+    assert.ok(commands.includes("brew install rath/tap/portway"), "missing Homebrew install command");
+    assert.ok(commands.includes("cargo install portway --locked --features tui,web"), "missing Cargo install command");
     for (const control of tags.filter(t => ["data-view", "data-replay", "data-screen"].some(key => key in t.attrs))) {
       assert.ok(control.hidden, `visible control without JavaScript: ${control.text}`);
     }

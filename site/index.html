@@ -6,7 +6,7 @@
 <title>Portway: a delta-compressing HTTP proxy for coding agents</title>
 <meta name="description" content="Portway is an HTTP proxy for Claude Code and Codex. When your agent resends a conversation, Portway sends the changes to a receiver you run. The model gets the full request and counts the same tokens.">
 <meta name="author" content="Jang-Ho Hwang">
-<meta name="theme-color" content="#0f1820">
+<meta name="theme-color" content="#ffffff">
 <link rel="canonical" href="https://portway.told.me/">
 <link rel="alternate" hreflang="en" href="https://portway.told.me/">
 <link rel="alternate" hreflang="ko" href="https://portway.told.me/ko/">
@@ -23,7 +23,7 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Over one 40-turn session the agent sent 13.2 MiB, zstd alone 3.0 MiB, and Portway 99 KiB on the wire.">
+<meta property="og:image:alt" content="Over 40 simulated turns, request bodies totaled 13.2 MiB uncompressed, 3.0 MiB with zstd alone and 99 KiB with Portway.">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
@@ -43,30 +43,29 @@
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="style.css?v=7b6b8a777afb">
+<link rel="preload" as="font" href="fonts/manrope-latin.woff2" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=1ea1feebbda0">
 <script type="module" src="main.js?v=0a3fd4fa9859"></script>
 <script type="module" src="install.js?v=2f964b064091"></script>
-<script type="module" src="langmenu.js"></script>
+<script type="module" src="langmenu.js?v=9c3f63cac504"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="masthead">
   <a class="brand" href="./" aria-label="Portway home">
-    <svg viewBox="0 0 100 75.28" aria-hidden="true"><path class="arch" d="M 85.28 26.50 L 84.79 24.75 C 84.33 23.13 83.67 21.57 82.98 20.05 L 82.01 18.09 L 81.24 16.76 C 80.50 15.60 79.74 14.49 78.91 13.40 C 77.88 12.06 76.77 10.84 75.56 9.66 L 73.75 8.06 L 71.54 6.36 C 70.01 5.31 68.39 4.33 66.73 3.52 C 65.44 2.90 64.11 2.33 62.75 1.87 C 61.11 1.32 59.36 0.83 57.64 0.56 C 55.68 0.25 53.67 0.00 51.68 0.01 C 50.26 0.02 48.84 0.05 47.43 0.24 C 46.22 0.41 44.96 0.60 43.78 0.90 C 42.68 1.17 41.63 1.45 40.55 1.82 C 38.97 2.36 37.48 3.02 35.99 3.77 L 34.47 4.61 C 32.49 5.72 30.64 7.11 28.92 8.58 C 28.05 9.33 27.15 10.16 26.38 11.01 C 25.39 12.12 24.47 13.20 23.60 14.41 C 22.51 15.93 21.60 17.39 20.76 19.06 C 19.67 21.24 18.77 23.46 18.15 25.82 L 17.65 27.83 C 17.26 29.80 17.03 31.82 16.95 33.82 L 16.96 46.48 L 18.36 45.62 C 20.39 44.31 22.58 43.28 24.76 42.25 C 27.17 41.11 29.63 40.21 32.13 39.28 L 33.72 38.77 L 33.68 34.63 C 33.69 33.37 33.93 32.16 34.17 30.93 C 34.40 29.71 34.87 28.55 35.40 27.43 C 36.23 25.67 37.43 24.00 38.81 22.62 C 39.89 21.53 41.22 20.52 42.57 19.79 C 43.97 19.02 45.54 18.40 47.10 18.06 C 49.14 17.62 51.32 17.51 53.39 17.80 C 55.21 18.05 57.16 18.62 58.78 19.48 C 60.18 20.23 61.55 21.06 62.69 22.17 C 63.66 23.11 64.53 24.06 65.29 25.19 C 65.83 26.00 66.35 26.82 66.73 27.72 C 66.96 28.18 67.17 28.79 67.33 29.30 C 67.86 30.89 68.18 32.51 68.26 34.18 L 68.23 36.98 L 68.23 55.77 L 68.20 75.27 L 86.26 75.26 L 86.27 69.36 L 86.28 49.99 L 86.28 34.53 C 86.28 32.36 86.01 30.22 85.65 28.08 L 85.28 26.50 Z"/><path class="road" d="M 68.23 36.98 L 68.26 34.18 C 68.18 32.51 67.86 30.89 67.33 29.30 C 67.17 28.79 66.96 28.18 66.73 27.72 L 62.90 29.67 L 59.52 31.09 L 56.52 32.24 L 52.47 33.56 L 49.88 34.22 L 47.06 34.99 L 45.22 35.34 L 39.72 36.84 L 35.78 38.03 C 35.11 38.30 34.36 38.45 33.72 38.77 L 32.13 39.28 C 29.63 40.21 27.17 41.11 24.76 42.25 C 22.58 43.28 20.39 44.31 18.36 45.62 L 16.96 46.48 L 14.69 48.03 C 13.51 48.90 12.37 49.82 11.28 50.80 C 10.14 51.81 9.09 52.90 8.08 54.03 L 6.66 55.78 C 5.71 56.95 4.94 58.21 4.18 59.49 C 3.10 61.28 2.27 63.16 1.60 65.13 C 1.30 65.99 1.12 66.81 0.88 67.67 C 0.43 69.32 0.25 71.03 0.07 72.72 L 0.00 75.28 L 18.15 75.28 L 18.26 75.28 C 18.20 73.50 18.36 71.83 18.62 70.08 C 18.87 68.47 19.32 66.90 19.86 65.37 C 20.35 63.94 21.08 62.46 21.82 61.14 C 22.69 59.59 23.85 58.03 25.00 56.68 C 25.91 55.60 26.92 54.63 27.98 53.71 C 29.42 52.44 30.98 51.32 32.57 50.24 L 33.68 49.58 L 34.73 48.96 C 36.65 47.90 38.62 46.94 40.65 46.09 L 43.09 45.12 L 46.93 43.83 C 47.93 43.57 48.92 43.19 49.93 43.01 L 55.12 41.67 L 58.33 40.75 L 62.18 39.47 L 66.34 37.85 L 68.23 36.98 Z"/><path class="arch" d="M 33.68 49.58 L 32.57 50.24 C 30.98 51.32 29.42 52.44 27.98 53.71 C 26.92 54.63 25.91 55.60 25.00 56.68 C 23.85 58.03 22.69 59.59 21.82 61.14 C 21.08 62.46 20.35 63.94 19.86 65.37 C 19.32 66.90 18.87 68.47 18.62 70.08 C 18.36 71.83 18.20 73.50 18.26 75.28 L 33.71 75.27 L 33.70 68.96 L 33.68 49.58 Z"/><path class="road" d="M 85.28 26.50 C 86.28 25.63 87.21 24.67 88.16 23.76 L 89.67 22.17 L 90.85 20.82 C 92.21 19.18 93.59 17.57 94.77 15.80 L 96.60 12.98 C 97.38 11.75 97.98 10.47 98.65 9.17 L 100.00 6.16 L 87.49 6.17 L 86.99 7.38 C 86.23 9.11 85.39 10.75 84.41 12.36 C 83.54 13.78 82.61 15.16 81.56 16.44 L 81.24 16.76 L 82.01 18.09 L 82.98 20.05 C 83.67 21.57 84.33 23.13 84.79 24.75 L 85.28 26.50 Z"/></svg>
     <span>Portway</span>
   </a>
+  <button class="menu-toggle" type="button" aria-controls="primary" aria-expanded="false" aria-label="Menu" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+  </button>
+  <nav id="primary" aria-label="Primary">
+    <a href="#how">How it works</a>
+    <a href="#monitor">Benchmark</a>
+    <a href="#screens">Dashboards</a>
+    <a href="https://github.com/rath/portway/tree/main/docs">Docs<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+  </nav>
   <div class="masthead-end">
-    <nav aria-label="Primary">
-      <a href="#screens">Dashboards</a>
-      <a href="#how">How it works</a>
-      <a href="#try">Get started</a>
-      <a href="https://github.com/rath/portway/tree/main/docs">Docs</a>
-      <a href="https://github.com/rath/portway">GitHub</a>
-    </nav>
     <details class="lang">
       <summary>
         <svg class="globe" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4"/><ellipse cx="8" cy="8" rx="2.9" ry="6.2"/></svg>
@@ -81,6 +80,7 @@
         <a href="ja/" hreflang="ja" lang="ja">日本語</a>
       </nav>
     </details>
+    <a class="github" href="https://github.com/rath/portway"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.61c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.27 3.39.97.1-.75.4-1.26.73-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.2 1.19a11.02 11.02 0 0 1 5.82 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.07.75.82 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.3 5.73.42.36.79 1.07.79 2.16v3.17c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg><span>GitHub</span></a>
   </div>
 </header>
 
@@ -89,92 +89,81 @@
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero-copy">
     <h1 id="hero-title">Keep the context. <span>Shrink the upload.</span></h1>
-    <p class="lede">Portway is an HTTP proxy for Claude Code and Codex. When your agent resends a conversation, Portway sends the changes to a receiver you run. The model gets the full request and counts the same tokens.</p>
-    <div class="hero-install">
-      <div class="command-block" data-install>
-        <div class="install-command">
-          <code>brew install rath/tap/portway</code>
-          <button class="copy-command" type="button" data-copy aria-label="Copy Homebrew install command" hidden>
-            <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>
-            <span data-copy-label>Copy</span>
-          </button>
-        </div>
-        <p class="copy-status sr-only" role="status"></p>
-      </div>
-      <p class="install-note">macOS Apple silicon · Linux x86_64 / ARM64</p>
-      <p class="install-links">
-        <a href="#try">Get started<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
-        <a class="demo" data-demo href="video/en.mp4">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.5"/><path d="M8 6.4V14l6-3.8z" fill="currentColor" stroke="none"/></svg>
-          Watch demo <span>0:21</span>
-        </a>
-      </p>
+    <p class="lede">Portway is a compression proxy for Claude Code and Codex. Your receiver rebuilds the full request from the changes.</p>
+    <div class="actions">
+      <a class="button primary" href="#try">Get started<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18m-7-7 7 7-7 7"/></svg></a>
+      <a class="button demo" data-demo href="video/en.mp4">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3.5a1 1 0 0 1 1.5-.86l12 6.5a1 1 0 0 1 0 1.72l-12 6.5A1 1 0 0 1 4 16.5Z"/></svg>
+        Watch demo <span>0:21</span>
+      </a>
     </div>
   </div>
 
-  <figure class="monitor" id="monitor">
-    <figcaption>40-turn benchmark</figcaption>
-    <div class="monitor-head" hidden>
-      <div class="views" role="group" aria-label="Graph view">
-        <button type="button" data-view="total" aria-pressed="true">Total</button>
-        <button type="button" data-view="turn" aria-pressed="false">Per turn</button>
+  <figure class="transfer">
+    <div class="stream">
+      <div class="chip" aria-hidden="true">
+        <img src="chip.webp" alt="" width="768" height="768" fetchpriority="high">
       </div>
+      <dl class="comparison">
+        <div class="before">
+          <dt>Original</dt>
+          <dd data-upload="body">13.2&nbsp;MiB</dd>
+        </div>
+        <div class="after">
+          <dt>With Portway</dt>
+          <dd data-upload="wire">99&nbsp;KiB</dd>
+        </div>
+      </dl>
     </div>
-
-    <dl class="readout" aria-live="off">
-      <div class="series raw">
-        <dt>Original</dt>
-        <dd data-counter="body">13.2&nbsp;MiB</dd>
-      </div>
-      <div class="series zstd">
-        <dt>zstd only</dt>
-        <dd data-counter="zstd">3.0&nbsp;MiB</dd>
-      </div>
-      <div class="series wire">
-        <dt>Portway</dt>
-        <dd data-counter="wire">99&nbsp;KiB</dd>
-      </div>
-    </dl>
-
-    <div class="plot" data-plot role="img"
-         aria-label="Over 40 turns the agent sent 13.2 MiB. zstd alone would have sent 3.0 MiB. Portway sent 99 KiB, most of it the first turn.">
-      <noscript>
-        <p class="plot-fallback">Over 40 turns the agent sent 13,877,261 bytes. zstd alone would
-        have sent 3,114,150. Portway sent 101,551.</p>
-      </noscript>
-    </div>
-
-    <div class="scrub" hidden>
-      <button type="button" class="replay" data-replay>Replay</button>
-      <label for="turn">Turn <span id="turn-out" aria-hidden="true">40</span> of 40</label>
-      <input id="turn" type="range" min="1" max="40" value="40" step="1">
-    </div>
-    <p class="turn-note" data-turn-note>Turn 40 took <b class="w">1,029 B</b> to send a <b>429,900 B</b> request.</p>
-    <p class="method">Simulated conversation, starting at 256 KiB and adding 4 KiB per turn.</p>
+    <figcaption><a href="#monitor">40 simulated turns<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18m-7-7 7 7 7-7"/></svg></a></figcaption>
   </figure>
 </section>
 
-<section class="chapter screens" id="screens" aria-labelledby="screens-title">
-  <h2 id="screens-title">Compare each request</h2>
-  <p>Both dashboards show the same 40-turn benchmark. See how much of each request crossed the network.</p>
-  <div class="screen" data-screens>
-    <div class="views" role="group" aria-label="Screen" hidden>
-      <button type="button" data-screen="console" aria-pressed="true">Web console</button>
-      <button type="button" data-screen="tui" aria-pressed="false">Terminal</button>
+<section class="benchmark" id="monitor" aria-labelledby="benchmark-title">
+  <div class="chapter">
+    <div class="intro">
+      <h2 id="benchmark-title">99.3% less to upload</h2>
+      <p>Portway cut the upload from 13.2&nbsp;MiB to 99&nbsp;KiB in this test. The receiver restores the full request, so the model’s input and token count stay the same.</p>
+      <p class="method">Simulated conversation, starting at 256 KiB and adding 4 KiB per turn.</p>
     </div>
-    <figure class="shot" data-shot="console">
-      <figcaption><code>portway --web</code> The final request in Events goes from 420 KB in the raw column to 1 KB in the wire column.</figcaption>
-      <a href="screens/console.webp?v=a245389c6005" data-enlarge>
-        <img loading="lazy" decoding="async" src="screens/console.webp?v=a245389c6005" width="1360" height="948" alt="Portway web console showing 40 requests with 13.1 MB of upload saved.">
-        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>Enlarge</span>
-      </a>
-    </figure>
-    <figure class="shot" data-shot="tui">
-      <figcaption><code>portway --tui</code> In the upload column, follow each request from its original size to its compressed size.</figcaption>
-      <a href="screens/tui.webp?v=c3e744c67f7b" data-enlarge>
-        <img loading="lazy" decoding="async" src="screens/tui.webp?v=c3e744c67f7b" width="1300" height="750" alt="Portway terminal dashboard showing 40 requests sent with zstd and DCZ.">
-        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>Enlarge</span>
-      </a>
+    <figure class="monitor">
+      <figcaption>40-turn benchmark</figcaption>
+      <div class="monitor-head" hidden>
+        <div class="views" role="group" aria-label="Graph view">
+          <button type="button" data-view="total" aria-pressed="true">Total</button>
+          <button type="button" data-view="turn" aria-pressed="false">Per turn</button>
+        </div>
+      </div>
+
+      <dl class="readout" aria-live="off">
+        <div class="series raw">
+          <dt>Original</dt>
+          <dd data-counter="body">13.2&nbsp;MiB</dd>
+        </div>
+        <div class="series zstd">
+          <dt>zstd only</dt>
+          <dd data-counter="zstd">3.0&nbsp;MiB</dd>
+        </div>
+        <div class="series wire">
+          <dt>Portway</dt>
+          <dd data-counter="wire">99&nbsp;KiB</dd>
+        </div>
+      </dl>
+
+      <div class="plot" data-plot role="img"
+           aria-label="Over 40 turns the agent sent 13.2 MiB. zstd alone would have sent 3.0 MiB. Portway sent 99 KiB, most of it the first turn.">
+        <noscript>
+          <p class="plot-fallback">Over 40 turns the agent sent 13,877,261 bytes. zstd alone would
+          have sent 3,114,150. Portway sent 101,551.</p>
+        </noscript>
+      </div>
+
+      <div class="scrub" hidden>
+        <button type="button" class="replay" data-replay>Replay</button>
+        <label for="turn">Turn <span id="turn-out" aria-hidden="true">40</span> of 40</label>
+        <input id="turn" type="range" min="1" max="40" value="40" step="1">
+      </div>
+      <p class="turn-note" data-turn-note>Turn 40 took <b class="w">1,029 B</b> to send a <b>429,900 B</b> request.</p>
     </figure>
   </div>
 </section>
@@ -199,9 +188,41 @@
   </figure>
 </section>
 
+<section class="screens" id="screens" aria-labelledby="screens-title">
+  <div class="chapter">
+    <div class="intro">
+      <h2 id="screens-title">Compare each request</h2>
+      <p>Both dashboards show the same 40-turn benchmark. See how much of each request crossed the network.</p>
+    </div>
+
+    <div class="screen" data-screens>
+      <div class="views" role="group" aria-label="Screen" hidden>
+        <button type="button" data-screen="console" aria-pressed="true">Web console</button>
+        <button type="button" data-screen="tui" aria-pressed="false">Terminal</button>
+      </div>
+      <figure class="shot" data-shot="console">
+        <figcaption><code>portway --web</code> The final request in Events goes from 420 KB in the raw column to 1 KB in the wire column.</figcaption>
+        <a href="screens/console.webp?v=a245389c6005" data-enlarge>
+          <img loading="lazy" decoding="async" src="screens/console.webp?v=a245389c6005" width="1360" height="948" alt="Portway web console showing 40 requests with 13.1 MB of upload saved.">
+          <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>Enlarge</span>
+        </a>
+      </figure>
+      <figure class="shot" data-shot="tui">
+        <figcaption><code>portway --tui</code> In the upload column, follow each request from its original size to its compressed size.</figcaption>
+        <a href="screens/tui.webp?v=c3e744c67f7b" data-enlarge>
+          <img loading="lazy" decoding="async" src="screens/tui.webp?v=c3e744c67f7b" width="1300" height="750" alt="Portway terminal dashboard showing 40 requests sent with zstd and DCZ.">
+          <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>Enlarge</span>
+        </a>
+      </figure>
+    </div>
+  </div>
+</section>
+
 <section class="chapter" id="try" aria-labelledby="try-title">
-  <h2 id="try-title">Connect your agent</h2>
-  <p>Start locally to see requests in the dashboard. This setup connects directly to the provider. To compress uploads, <a href="#receiver">add a receiver</a>.</p>
+  <div class="intro">
+    <h2 id="try-title">Connect your agent</h2>
+    <p>Start locally to see requests in the dashboard. This setup connects directly to the provider. To compress uploads, <a href="#receiver">add a receiver</a>.</p>
+  </div>
   <ol class="steps">
     <li>
       <h3>Install Portway</h3>
@@ -265,7 +286,7 @@
   <div class="questions">
     <details>
       <summary id="problem-title">Which requests benefit most?</summary>
-      <p>When an agent resends the entire conversation, the same code may cross the network dozens of times. The bright segment shows how much each request grew in our 40-turn test.</p>
+      <p>When an agent resends the entire conversation, the same code may cross the network dozens of times. The blue segment shows how much each request grew in our 40-turn test.</p>
       <figure class="strips" aria-labelledby="strips-cap">
         <figcaption id="strips-cap">Request body size by turn</figcaption>
         <ol class="strip-list">
