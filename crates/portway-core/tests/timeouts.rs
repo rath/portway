@@ -660,6 +660,62 @@ async fn body_disconnects_and_decode_errors_have_distinct_reasons() {
 }
 
 #[tokio::test]
+async fn bodiless_responses_only_keep_end_to_end_representation_metadata() {
+    let up = origin(|mut socket, _| async move {
+        let headers = request(&mut socket).await;
+        let status = if headers.starts_with("head ") {
+            "200 OK"
+        } else {
+            "304 Not Modified"
+        };
+        let connection = if headers.contains("/hop ") {
+            "close, Content-Length, CONTENT-ENCODING"
+        } else {
+            "close"
+        };
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nConnection: {connection}\r\nContent-Length: 123\r\nContent-Encoding: gzip\r\n\r\n"
+        );
+        socket.write_all(reply.as_bytes()).await.unwrap();
+    })
+    .await;
+    let (config, _) = config("upstream");
+    let router = Router::single(&config, &up.url, None).unwrap();
+    for (method, status) in [("HEAD", 200), ("GET", 304)] {
+        for path in ["/keep", "/hop"] {
+            let response = router
+                .clone()
+                .handle(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Full::new(Bytes::new()))
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(response.status(), status);
+            let headers = response.headers();
+            if path == "/keep" {
+                assert_eq!(headers["content-length"], "123");
+                assert_eq!(headers["content-encoding"], "gzip");
+            } else {
+                assert!(!headers.contains_key("content-length"));
+                assert!(!headers.contains_key("content-encoding"));
+            }
+            assert!(
+                response
+                    .into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn eof_finishes_a_retained_body_and_accounts_for_the_last_encoded_frame() {
     let up = origin(|mut socket, _| async move {
         request(&mut socket).await;

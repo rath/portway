@@ -71,11 +71,7 @@ fn drop_from_response(name: &str) -> bool {
     HOP_BY_HOP.contains(&name)
         || matches!(
             name,
-            "content-length"
-                | "content-encoding"
-                | dict::STORED_HEADER
-                | dict::MISS_HEADER
-                | crate::receiver::ERROR_HEADER
+            dict::STORED_HEADER | dict::MISS_HEADER | crate::receiver::ERROR_HEADER
         )
 }
 
@@ -1296,10 +1292,10 @@ impl Forwarder {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let no_body = method == Method::HEAD
+        let metadata_only = method == Method::HEAD || parts.status == StatusCode::NOT_MODIFIED;
+        let no_body = metadata_only
             || parts.status == StatusCode::NO_CONTENT
-            || parts.status == StatusCode::RESET_CONTENT
-            || parts.status == StatusCode::NOT_MODIFIED;
+            || parts.status == StatusCode::RESET_CONTENT;
         let preserve = no_body
             || parts.status == StatusCode::PARTIAL_CONTENT
             || no_transform(&client_headers)
@@ -1329,7 +1325,12 @@ impl Forwarder {
         {
             let slot = out.headers_mut().expect("builder has headers");
             for (name, value) in &parts.headers {
+                // On HEAD and 304 the length and coding describe a selected
+                // representation. Apply the same Connection filter as for
+                // other metadata. For a live body the relay sets its framing.
                 if drop_from_response(name.as_str())
+                    || (name == http::header::CONTENT_LENGTH && !metadata_only)
+                    || (name == http::header::CONTENT_ENCODING && !no_body)
                     || connection_header(&parts.headers, name.as_str())
                 {
                     continue;
@@ -1356,11 +1357,6 @@ impl Forwarder {
                 }
                 slot.append(name.clone(), value.clone());
             }
-            if (method == Method::HEAD || parts.status == StatusCode::NOT_MODIFIED)
-                && let Some(length) = parts.headers.get(http::header::CONTENT_LENGTH)
-            {
-                slot.insert(http::header::CONTENT_LENGTH, length.clone());
-            }
             if !preserve {
                 let varies = slot
                     .get_all(http::header::VARY)
@@ -1384,7 +1380,7 @@ impl Forwarder {
                 }
                 // A coding we cannot decode is relayed untouched rather than
                 // silently corrupted; we only ever ask for gzip/deflate/zstd.
-                None if decoder.is_none() => {
+                None if decoder.is_none() && !no_body => {
                     for value in encodings {
                         slot.append(http::header::CONTENT_ENCODING, value.clone());
                     }
