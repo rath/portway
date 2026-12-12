@@ -321,9 +321,8 @@ impl Samples {
     }
 }
 
-/// Nearest rank, the same rule the dashboard's rolling window uses: the
-/// smallest sample at or above the quantile.
-fn percentile(samples: &[f64], quantile: f64) -> Option<f64> {
+/// Nearest rank over sorted, finite samples, shared by reports and dashboards.
+pub(crate) fn percentile(samples: &[f64], quantile: f64) -> Option<f64> {
     if samples.is_empty() {
         return None;
     }

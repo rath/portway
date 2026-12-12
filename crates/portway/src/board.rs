@@ -413,17 +413,8 @@ pub(crate) fn push_capped<T>(queue: &mut VecDeque<T>, value: T, cap: usize) {
 /// times a second costs nothing and keeps the window honest.
 pub fn percentile(samples: &VecDeque<f64>, quantile: f64) -> Option<f64> {
     let mut sorted: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
-    if sorted.is_empty() {
-        return None;
-    }
     sorted.sort_by(f64::total_cmp);
-    let q = if quantile.is_finite() {
-        quantile.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let at = ((sorted.len() - 1) as f64 * q).round() as usize;
-    sorted.get(at).copied()
+    crate::report::percentile(&sorted, quantile)
 }
 
 pub fn mean(samples: &VecDeque<f64>) -> Option<f64> {
@@ -944,6 +935,17 @@ mod tests {
                 "{visible}"
             );
         }
+    }
+
+    #[test]
+    fn rolling_percentiles_use_the_same_nearest_rank_as_recorded_reports() {
+        let mut samples = VecDeque::from([9.0, 1.0]);
+        assert_eq!(percentile(&samples, 0.5), Some(1.0));
+        // Rank ceil(12 × 0.95) is the maximum, even for a single outlier.
+        samples.resize(12, 1.0);
+        assert_eq!(percentile(&samples, 0.95), Some(9.0));
+        assert_eq!(percentile(&samples, 0.0), Some(1.0));
+        assert_eq!(percentile(&samples, 1.0), Some(9.0));
     }
 
     #[test]
