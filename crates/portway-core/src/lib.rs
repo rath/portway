@@ -1,5 +1,6 @@
-//! Embeddable compression-first HTTP forwarding.
-//! Callers own the runtime, authentication, configuration and event handling.
+// The README is the crate's front page on crates.io and on docs.rs alike, and
+// its examples compile as doctests, so neither copy can drift from the API.
+#![doc = include_str!("../README.md")]
 
 pub mod ack;
 pub mod body;

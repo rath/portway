@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Embeddable compression-first HTTP forwarding and receiving"
+readme = "README.md"
+keywords = ["http", "proxy", "compression", "zstd", "llm"]
+categories = ["network-programming", "compression", "web-programming"]
 
 [dependencies]
 bytes = "1.12.1"

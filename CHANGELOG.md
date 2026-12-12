@@ -7,6 +7,13 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Prepare `portway` and `portway-core` for crates.io: package metadata, a
+  README for each crate, and the license text inside both packages. The
+  `portway-core` README is also the crate's documentation, with examples
+  compiled as doctests.
+
 ### Changed
 
 - Update dependencies within their compatible ranges, replacing the yanked

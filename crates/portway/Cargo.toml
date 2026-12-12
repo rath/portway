@@ -5,7 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "A compression-first HTTP forwarder"
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://github.com/rath/portway/blob/main/docs/README.md"
+description = "A compression-first HTTP forwarder for LLM agents: with a cooperating receiver, each turn uploads only what changed"
+readme = "README.md"
+keywords = ["proxy", "llm", "compression", "zstd", "cli"]
+categories = ["command-line-utilities", "network-programming", "compression"]
 
 [features]
 default = []
