@@ -7,8 +7,21 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+**Reliability & Observability**
+
+Portway now accounts for interrupted streams, failed uploads and retries more
+accurately. Update both the forwarder and its viewers for consistent savings
+figures when successful uploads and failed connections share a reporting window.
+
 ### Added
 
+- Add `Receiver::reconfigured`, `Router::config` and `Flights::oldest` to
+  `portway-core` for live reconfiguration, inspecting forwarding settings and
+  reading a bounded list of active requests with its total count.
+- Document GPT-6.3 Astra Standard and Fast rates, including long-context and
+  cache-write pricing, in the example price tables.
 - Explore the 40-turn benchmark on the project page in English, Korean,
   Japanese and Simplified Chinese. Each version includes a 21-second demo,
   full-size dashboard captures and separate local and receiver setup guides.
@@ -23,6 +36,10 @@ version may contain breaking changes.
   changes preserve the existing dictionaries.
 - Limit web console flight snapshots to the visible rows while retaining
   the full request count.
+- For users of the `portway` application crate, `control::cell` now takes
+  an optional receiver and `control::current` returns `Routing`. Web event
+  channels carry `TimedEvent`, `web::Header` obtains its coding from the
+  router at snapshot time, and `board::Totals` includes `unsent_body_bytes`.
 
 ### Fixed
 
@@ -39,6 +56,8 @@ version may contain breaking changes.
 - Exclude unsent bodies from compression savings, include retries in chart
   totals and use the same nearest-rank percentiles in dashboards and reports.
   Clear stale TUI costs when switching time windows.
+- Show the last actual upload's compression in recorded dashboards. Bodiless
+  requests and failed connections no longer replace the label.
 - Keep web console history, usage and event pages in sync with the active
   query. Restore in-flight requests on reconnect, preserve recorded timestamps
   and refresh compression labels on reload.
@@ -651,7 +670,8 @@ The first public release.
   FAQ; the request compression protocol; a security policy; and contribution
   guidelines.
 
-[Unreleased]: https://github.com/rath/portway/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/rath/portway/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/rath/portway/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/rath/portway/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rath/portway/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rath/portway/compare/v0.4.4...v0.5.0
