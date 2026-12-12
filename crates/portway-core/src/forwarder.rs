@@ -1151,9 +1151,7 @@ impl Forwarder {
             if let Ok((response, _, _)) = &sent
                 && !self.origin_auto
                 && response.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE
-                && response
-                    .headers()
-                    .contains_key(crate::receiver::ERROR_HEADER)
+                && retry_marker(response.headers(), crate::receiver::ERROR_HEADER)
                 && coding != Coding::None
             {
                 // Close the unread refusal connection before dialing the identity retry.
@@ -1558,22 +1556,25 @@ enum DictRefusal {
     Unsupported,
 }
 
+/// Retrying may repeat a POST. Only an unambiguous affirmative marker attests
+/// that the decoder rejected it before the application ran.
+fn retry_marker(headers: &HeaderMap, name: &str) -> bool {
+    let mut values = headers.get_all(name).iter();
+    values.next().is_some_and(|value| value == "1") && values.next().is_none()
+}
+
 fn dict_refusal(response: &Response<Incoming>) -> Option<DictRefusal> {
     match response.status() {
-        StatusCode::PRECONDITION_FAILED if response.headers().contains_key(dict::MISS_HEADER) => {
+        StatusCode::PRECONDITION_FAILED if retry_marker(response.headers(), dict::MISS_HEADER) => {
             Some(DictRefusal::Miss)
         }
         StatusCode::BAD_REQUEST
-            if response
-                .headers()
-                .contains_key(crate::receiver::ERROR_HEADER) =>
+            if retry_marker(response.headers(), crate::receiver::ERROR_HEADER) =>
         {
             Some(DictRefusal::Rejected)
         }
         StatusCode::UNSUPPORTED_MEDIA_TYPE
-            if response
-                .headers()
-                .contains_key(crate::receiver::ERROR_HEADER) =>
+            if retry_marker(response.headers(), crate::receiver::ERROR_HEADER) =>
         {
             Some(DictRefusal::Unsupported)
         }

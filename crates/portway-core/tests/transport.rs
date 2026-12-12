@@ -460,6 +460,77 @@ async fn independent_large_uploads_only_seed_a_dictionary_when_content_recurs() 
 }
 
 #[tokio::test]
+async fn negative_or_conflicting_decoder_markers_do_not_replay_posts() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let sink = attempts.clone();
+    let task = tokio::spawn(server::serve_with(
+        listener,
+        Arc::default(),
+        move |request| {
+            let sink = sink.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                let wire = portway_core::body::collect_raw(body, 1 << 20)
+                    .await
+                    .unwrap();
+                if parts.uri.path() == "/__portway/capabilities" {
+                    return Response::builder()
+                        .header("x-request-dictionary", "dcz")
+                        .body(OutBody::fixed(Bytes::from_static(
+                            br#"{"request_encodings":["zstd"]}"#,
+                        )))
+                        .unwrap();
+                }
+                let coding = parts
+                    .headers
+                    .get("content-encoding")
+                    .map(|v| v.to_str().unwrap())
+                    .unwrap_or("identity")
+                    .to_owned();
+                sink.lock().unwrap().push(coding);
+                let response = Response::builder();
+                match parts.uri.path() {
+                    "/seed" => {
+                        let plain = zstd::bulk::decompress(&wire, 1 << 20).unwrap();
+                        response.header("x-dict-stored", dict::hex(&dict::sha256(&plain)))
+                    }
+                    "/miss" => response.status(412).header("x-dict-miss", "0"),
+                    "/conflict" => response
+                        .status(400)
+                        .header("x-portway-decode-error", "1")
+                        .header("x-portway-decode-error", "0"),
+                    _ => response.status(415).header("x-portway-decode-error", "0"),
+                }
+                .body(OutBody::fixed(Bytes::new()))
+                .unwrap()
+            }
+        },
+    ));
+    let sender = Router::single(&ForwarderConfig::default(), &url, None).unwrap();
+    sender.negotiate_all().await;
+    let data = Bytes::from("a compressible conversation ".repeat(2048));
+    for (path, status, coding) in [
+        ("/plain", 415, "zstd"),
+        ("/seed", 200, "zstd"),
+        ("/miss", 412, "dcz"),
+        ("/conflict", 400, "dcz"),
+        ("/unsupported", 415, "dcz"),
+    ] {
+        let response = send(&sender, "POST", path, &[], data.clone()).await;
+        assert_eq!(response.0, status);
+        let mut seen = attempts.lock().unwrap();
+        assert_eq!(&*seen, &[coding], "{path}");
+        seen.clear();
+    }
+    let stats = sender.routes()[0].1.view();
+    assert_eq!((stats.dict_misses, stats.retried_identity), (0, 0));
+    assert!(stats.dict);
+    task.abort();
+}
+
+#[tokio::test]
 async fn a_dictionary_miss_then_a_zstd_refusal_retries_as_identity() {
     assert_three_attempt_fallback(StatusCode::PRECONDITION_FAILED).await;
 }
