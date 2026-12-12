@@ -1,4 +1,4 @@
-import { strings } from "./i18n.js?v=5c19a0daadbd";
+import { strings } from "./i18n.js?v=7ca2f8a2844b";
 
 const S = strings(document.documentElement.lang);
 

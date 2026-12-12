@@ -1,6 +1,6 @@
 /* Portway site. The two signal colours are the console's own: blue is what the
    agent sent (raw), teal is what crossed the network (wire). Keep that meaning;
-   nothing else on the page is blue or teal. */
+   the heading picks out the part being reduced in teal too. */
 
 :root {
   color-scheme: dark;
@@ -9,10 +9,10 @@
   --panel-2: #1a2834;
   --rule: #263846;
   --ink: #e3eaef;
-  --ink-dim: #97a9b6;
+  --ink-dim: #adbfcb;
   --raw: #6f9cf2;
   --zstd: #9d8ccc;
-  --wire: #2cc3a3;
+  --wire: #42d9b8;
   --signal: #e6b54a;
   --focus: #9cc2ff;
 
@@ -21,12 +21,14 @@
 
   --measure: 66ch;
   --gutter: clamp(16px, 4vw, 40px);
-  --wide: 1120px;
+  --wide: 1240px;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
 
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 1.5rem; scrollbar-color: var(--ink-dim) var(--ground); }
+[hidden] { display: none !important; }
+::selection { color: var(--ground); background: var(--focus); }
 
 body {
   margin: 0;
@@ -74,18 +76,18 @@ code { font-size: 0.9em; }
 .brand {
   display: inline-flex; align-items: center; gap: 10px;
   text-decoration: none;
-  font-weight: 700; font-size: 1.125rem;
+  font-weight: 700; font-size: 1.375rem;
   font-variation-settings: "wdth" 80;
   letter-spacing: 0.01em;
 }
 /* The mark is a round-topped gate with a road threading through it: the blue
    arch is the receiver, the teal road the small difference that crosses. It
    keeps the signal colours, so the road matches the wire series below. */
-.brand svg { width: auto; height: 22px; }
+.brand svg { width: auto; height: 26px; }
 .brand .arch { fill: var(--raw); }
 .brand .road { fill: var(--wire); }
 .masthead nav { display: flex; gap: clamp(12px, 3vw, 28px); font-size: 0.95rem; }
-.masthead nav a { text-decoration: none; color: var(--ink-dim); }
+.masthead nav a { display: inline-flex; align-items: center; min-height: 40px; text-decoration: none; color: var(--ink-dim); }
 .masthead nav a:hover { color: var(--ink); }
 
 /* The primary links and the language switcher share the right-hand end of the
@@ -111,7 +113,7 @@ code { font-size: 0.9em; }
 .masthead .lang { position: relative; }
 .lang > summary {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 7px;
+  padding: 9px 7px;
   border: 1px solid transparent;
   border-radius: 6px;
   font-size: 0.85rem;
@@ -149,31 +151,28 @@ code { font-size: 0.9em; }
 
 /* ---------- hero ---------- */
 
-.hero {
+main > .hero {
   max-width: var(--wide);
   margin: 0 auto;
-  padding: clamp(16px, 4vw, 48px) var(--gutter) clamp(32px, 4vw, 48px);
+  padding: clamp(32px, 5vw, 72px) var(--gutter);
 }
-.hero-copy { max-width: 58rem; }
-.hero h1 { max-width: none; }
-.hero-copy:lang(ko) { word-break: keep-all; }
-.hero h1 span { display: inline-block; }
-
+.hero-copy { max-width: 43rem; }
+:lang(ko) .hero-copy { word-break: keep-all; }
 h1 {
   margin: 0;
-  font-size: clamp(2.5rem, 1.3rem + 4.2vw, 4.25rem);
-  line-height: 0.98;
+  font-size: clamp(2.5rem, 7.2vw, 5rem);
+  line-height: 1;
   font-weight: 760;
-  font-variation-settings: "wdth" 68;
-  letter-spacing: -0.012em;
+  font-variation-settings: "wdth" 72;
+  letter-spacing: -0.025em;
   text-wrap: balance;
-  max-width: 12.5em;
 }
-
+.hero h1 span { display: block; color: var(--wire); }
 .lede {
-  margin: 1.4rem 0 0;
-  max-width: 54ch;
-  font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.25rem);
+  margin: 1.5rem 0 0;
+  max-width: 52ch;
+  font-size: clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
+  line-height: 1.55;
   color: var(--ink-dim);
 }
 
@@ -192,14 +191,14 @@ h1 {
 .button.primary { background: var(--ink); color: var(--ground); border-color: var(--ink); }
 .button.primary:hover { background: #fff; }
 
-.hero-install { margin-top: 1.5rem; max-width: 36rem; }
+.hero-install { margin-top: 1.75rem; max-width: 29rem; }
 .install-command {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 6px 6px 6px 16px;
   background: var(--panel);
-  border: 1px solid var(--ink-dim);
+  border: 1px solid #445c6d;
   border-radius: 8px;
 }
 .install-command code {
@@ -237,62 +236,69 @@ h1 {
 }
 .copy-status:empty { display: none; }
 .copy-status:not(.sr-only) { color: var(--signal); }
-.install-links { display: flex; flex-wrap: wrap; gap: 8px 24px; }
-.install-links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink); }
+.install-links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px; }
+.install-links a { text-decoration: none; font-weight: 600; gap: 8px; font-size: 1rem; display: inline-flex; align-items: center; min-height: 44px; color: var(--ink); }
 .steps .command-block { margin-bottom: 1rem; }
-.steps { margin: 2rem 0; padding-left: 1.5rem; }
-.steps > li { padding-left: 8px; margin-bottom: 2rem; }
-.steps > li::marker { color: var(--ink-dim); font-family: var(--mono); }
-.steps p { margin: 0 0 1rem; }
+.install-links svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.install-links a:hover { text-decoration: underline; }
+
 .steps p.copy-status { margin: 8px 0 0; }
 .steps code:not(pre code) { white-space: normal; overflow-wrap: anywhere; }
 
-/* The monitor: an interface-counter graph of one real session. */
-
+/* The three series use the console's raw and wire colours. */
 .monitor {
-  margin: clamp(32px, 4.5vw, 52px) 0 0;
-  padding: clamp(16px, 2.4vw, 28px);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  margin: 40px 0 0;
+  padding: clamp(18px, 2vw, 28px);
   background: var(--panel);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
+  border: 1px solid #304453;
+  border-radius: 14px;
 }
-.monitor-head {
-  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
-  gap: 16px 32px;
-}
-.monitor figcaption { max-width: 52ch; color: var(--ink-dim); font-size: 0.95rem; }
-.monitor figcaption strong { color: var(--ink); font-weight: 600; }
-
-.views { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; padding: 2px; background: var(--ground); }
+.monitor > :not(figcaption, .monitor-head) { grid-column: 1 / -1; }
+.monitor figcaption { font-size: 1.125rem; font-weight: 650; }
+.monitor-head { justify-self: end; }
+.views { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; padding: 3px; background: var(--ground); }
 .views button {
   font: 500 0.875rem var(--sans);
   color: var(--ink-dim);
-  background: none; border: 0; border-radius: 4px;
-  padding: 6px 12px; cursor: pointer;
+  background: none; border: 0; border-radius: 5px;
+  min-height: 34px; padding: 6px 12px; cursor: pointer;
 }
-.views button[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); }
-
+.views button:hover { color: var(--ink); }
+.views button[aria-pressed="true"] { background: #263a49; color: var(--ink); }
 .readout {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 24px 0 8px;
+  gap: 8px;
+  margin: 24px 0 16px;
 }
-.readout .series { border-top: 3px solid; padding-top: 10px; }
-.readout .raw { border-color: var(--raw); }
-.readout .zstd { border-color: var(--zstd); border-top-style: dashed; }
-.readout .wire { border-color: var(--wire); }
-.readout dt { font-size: 0.875rem; color: var(--ink-dim); }
+@media (min-width: 366px) {
+  .readout .series:last-child { justify-self: end; }
+  .readout .series:nth-child(2) { justify-self: center; }
+}
+.readout .raw { --series: var(--raw); }
+.readout .zstd { --series: #bdaced; }
+.readout .wire { --series: var(--wire); }
+.readout dt { font-size: 0.925rem; color: var(--ink-dim); }
+.readout dt::before {
+  content: ""; display: inline-block; width: 1.125em;
+  border-top: 3px solid var(--series); vertical-align: middle; margin-right: 0.5em;
+}
+.readout .zstd dt::before { border-top-style: dashed; }
 .readout dd {
-  margin: 2px 0 0;
-  font-size: clamp(1rem, 0.8rem + 1.1vw, 1.625rem);
-  letter-spacing: -0.01em;
+  color: var(--series);
+  margin: 4px 0 0;
+  font-size: clamp(1.25rem, 2.15vw, 1.625rem);
+  letter-spacing: -0.035em;
+  line-height: 1.3;
   white-space: nowrap;
 }
-.readout .wire dd { color: var(--wire); }
-
-.plot { position: relative; width: 100%; height: clamp(220px, 34vw, 360px); margin-top: 8px; }
+.plot { min-width: 0; cursor: crosshair; }
 .plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.plot:not(:has(.plot-fallback)) { height: clamp(180px, 19vw, 240px); }
+
 .plot .grid line { stroke: var(--rule); stroke-width: 1; }
 .plot .tick { fill: var(--ink-dim); font: 11px var(--mono); }
 .plot .raw-area { fill: color-mix(in srgb, var(--raw) 18%, transparent); }
@@ -301,15 +307,10 @@ h1 {
 .plot .zstd-line { fill: none; stroke: var(--zstd); stroke-width: 2; stroke-dasharray: 6 5; }
 .plot .wire-line { fill: none; stroke: var(--wire); stroke-width: 3; stroke-linejoin: round; }
 .plot .cursor { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.7; }
-.plot .wire-dot { fill: var(--wire); stroke: var(--panel); stroke-width: 2; }
-.plot .wire-label {
-  fill: var(--wire);
-  font: 12px var(--mono);
-  paint-order: stroke;
-  stroke: var(--panel);
-  stroke-width: 5px;
-  stroke-linejoin: round;
-}
+.plot .point { stroke: var(--panel); stroke-width: 2; }
+.plot .point.body { fill: var(--raw); }
+.plot .point.zstd { fill: var(--zstd); }
+.plot .point.wire { fill: var(--wire); }
 .plot-fallback { color: var(--ink-dim); }
 
 .scrub {
@@ -317,23 +318,24 @@ h1 {
   grid-template-columns: auto auto 1fr;
   align-items: center;
   gap: 16px;
-  margin-top: 16px;
+  margin-top: 8px;
 }
 .scrub label { font-size: 0.9rem; color: var(--ink-dim); white-space: nowrap; }
-.scrub output { color: var(--ink); display: inline-block; min-width: 2ch; text-align: right; }
+.scrub #turn-out { color: var(--ink); display: inline-block; min-width: 2ch; text-align: right; }
 .replay {
   font: 600 0.875rem var(--sans);
   color: var(--ink);
   background: var(--panel-2);
   border: 1px solid var(--rule);
   border-radius: 6px;
-  padding: 7px 14px;
+  padding: 10px 14px;
   cursor: pointer;
 }
 .replay:hover { border-color: var(--ink-dim); }
-input[type="range"] { width: 100%; accent-color: var(--wire); margin: 0; }
+input[type="range"] { width: 100%; min-width: 0; min-height: 36px; cursor: pointer; accent-color: var(--wire); margin: 0; }
 
-.turn-note { margin: 12px 0 0; font-size: 0.9rem; color: var(--ink-dim); min-height: 1.6em; }
+.turn-note { min-height: 3.1em; margin: 12px 0 0; font-size: 0.94rem; color: var(--ink-dim); }
+.method { margin: 12px 0 0; padding-top: 12px; color: var(--ink-dim); font-size: 0.8125rem; border-top: 1px solid var(--rule); }
 .turn-note b { color: var(--ink); font-weight: 600; font-family: var(--mono); font-size: 0.95em; }
 .turn-note .w { color: var(--wire); }
 
@@ -583,7 +585,10 @@ html:lang(zh-Hans) {
   line-height: 1.2;
   letter-spacing: normal;
 }
-:is(html:lang(ko), html:lang(ja), html:lang(zh-Hans)) h1 { max-width: 17em; }
+:is(html:lang(ko), html:lang(ja), html:lang(zh-Hans)) h1 { font-size: clamp(2rem, min(9.5vw, 3.75rem), 4rem); }
+@media (min-width: 980px) {
+  :is(html:lang(ko), html:lang(ja), html:lang(zh-Hans)) .hero h1 { font-size: clamp(2.75rem, 4.6vw, 3.625rem); }
+}
 
 /* Korean headings break between words, never inside one, and the phrase
    spans in the markup pick the line breaks so a heading reads in beats:
@@ -593,11 +598,20 @@ html:lang(ko) h2 span { display: inline-block; }
 
 /* ---------- narrow screens ---------- */
 
-@media (max-width: 640px) {
-  .readout { grid-template-columns: 1fr; gap: 10px; }
-  .readout .series { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-  .scrub { grid-template-columns: auto 1fr; }
-  .scrub input { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .masthead { padding-block: 12px; gap: 8px; }
+  .masthead-end { gap: 8px; }
+  .masthead-end > nav > :is(a[href="#screens"], a[href="#try"]) { display: none; }
+  .masthead-end > nav { gap: 14px; }
+  .lang-current { display: none; }
+  .hero h1 { font-size: clamp(2.35rem, 11.8vw, 4.25rem); }
+  .monitor { padding: 16px; }
+  .monitor figcaption { font-size: 1rem; }
+  .views button { padding-inline: 10px; min-height: 38px; }
+  .readout dt { font-size: 0.8125rem; }
+  .readout dd { font-size: clamp(0.9rem, 3.8vw, 1.25rem); }
+  .readout dt::before { width: 10px; margin-right: 5px; }
+  .scrub { gap: 10px; }
   .strip-list li { grid-template-columns: 3.25rem 1fr 5.25rem; gap: 8px; font-size: 0.8rem; }
   .rfc pre { font-size: 11px; padding: 14px; }
 }
@@ -625,30 +639,37 @@ html:lang(ko) h2 span { display: inline-block; }
   .hops figcaption { max-width: 60ch; margin-inline: auto; text-align: center; }
 }
 
-@media (min-width: 1100px) {
-  /* The cover: copy on the left, the monitor on the right, centred on each
-     other so neither column trails off into empty space. */
+@media (max-width: 480px) {
+  .install-command { gap: 8px; padding-left: 10px; }
+  .copy-command { padding: 8px 10px; }
+  .copy-command svg { display: none; }
+  .install-command code { font-size: clamp(0.75rem, 3.3vw, 0.85rem); }
+  .install-links { margin-top: 8px; gap: 4px 16px; }
+  .install-links a { font-size: 0.9375rem; }
+  .monitor figcaption { padding-right: 8px; line-height: 1.3; }
+  .readout { margin-top: 16px; }
+  .scrub { grid-template-columns: auto 1fr; }
+  .scrub input { grid-column: 1 / -1; }
+
+}
+@media (max-width: 365px) {
+  .readout { display: grid; grid-template-columns: 1fr; }
+  .readout .series { display: flex; align-items: baseline; justify-content: space-between; }
+  .readout dd { font-size: 1rem; }
+}
+@media (min-width: 980px) {
   .hero {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
     align-items: center;
-    gap: 48px;
+    gap: clamp(32px, 4vw, 56px);
   }
-  .hero-copy { max-width: none; }
-  /* CJK glyphs are full-width, so in a 500px column the display size has to
-     come down for a phrase to still fit on one line. */
-  :is(html:lang(ko), html:lang(ja), html:lang(zh-Hans)) .hero h1 {
-    font-size: clamp(2.5rem, 1rem + 3vw, 3.5rem);
-  }
-  .hero .monitor { margin-top: 0; padding: 20px; }
-  .hero .monitor-head { gap: 16px; }
-  .hero .readout { grid-template-columns: 1fr; gap: 10px; }
-  .hero .readout .series { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-  .hero .readout dd { font-size: 1.125rem; }
-  .hero .plot { height: 220px; }
-  .hero .scrub { grid-template-columns: auto 1fr; }
-  .hero .scrub input { grid-column: 1 / -1; }
-
+  .hero h1 { font-size: clamp(3.5rem, 6vw, 4.75rem); }
+  .hero .monitor { margin: 0; }
+  main > .hero { padding-block: clamp(28px, 5vh, 64px); }
+  .hero .plot:not(:has(.plot-fallback)) { height: clamp(176px, 25vh, 240px); }
+}
+@media (min-width: 1100px) {
   /* The chapters share the cover's container and its two-column rhythm: the
      heading sits in the left column, the prose in the right. The heading is
      not sticky on purpose; the hops figure spans both columns and a sticky

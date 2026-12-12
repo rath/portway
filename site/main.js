@@ -1,5 +1,5 @@
 import { SESSION } from "./session.js";
-import { strings } from "./i18n.js?v=5c19a0daadbd";
+import { strings } from "./i18n.js?v=7ca2f8a2844b";
 
 const TURNS = SESSION.body.length;
 const KIB = 1024;
@@ -23,7 +23,7 @@ const TOTAL = {
 const fmt = new Intl.NumberFormat(LANG);
 const bytes = (n) => `${fmt.format(n)} B`;
 const short = (n) =>
-  n >= MIB ? `${(n / MIB).toFixed(1)} MiB` : n >= KIB ? `${Math.round(n / KIB)} KiB` : `${n} B`;
+  n >= MIB ? `${(n / MIB).toFixed(1)} MiB` : n >= 10 * KIB ? `${Math.round(n / KIB)} KiB` : bytes(n);
 
 const monitor = document.getElementById("monitor");
 const plot = monitor.querySelector("[data-plot]");
@@ -38,6 +38,8 @@ const counters = {
 const viewButtons = [...monitor.querySelectorAll("[data-view]")];
 const replayButton = monitor.querySelector("[data-replay]");
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+monitor.querySelector(".monitor-head").hidden = false;
+monitor.querySelector(".scrub").hidden = false;
 
 let view = "total";
 let position = TURNS; // fractional turn, 1..TURNS
@@ -61,7 +63,7 @@ function build() {
   if (!width || !height) return;
 
   const narrow = width < 520;
-  const pad = { top: 14, right: narrow ? 8 : 20, bottom: 26, left: narrow ? 50 : 64 };
+  const pad = { top: 14, right: 10, bottom: 26, left: view === "turn" ? 64 : 54 };
   const w = width - pad.left - pad.right;
   const h = height - pad.top - pad.bottom;
 
@@ -82,10 +84,9 @@ function build() {
   const yTicks = a.ticks
     .map((v) => `<text class="tick" x="${pad.left - 10}" y="${y(v) + 4}" text-anchor="end">${v ? label(v) : "0"}</text>`)
     .join("");
-  const xEvery = narrow ? 13 : 5;
+  const xEvery = width < 320 ? 20 : narrow ? 10 : 5;
   const xTicks = Array.from({ length: TURNS }, (_, i) => i + 1)
-    .filter((t) => t === 1 || t % xEvery === 0 || t === TURNS)
-    .filter((t, i, all) => t === TURNS || all[i + 1] - t >= (narrow ? 6 : 3))
+    .filter((t) => t === 1 || t % xEvery === 0)
     .map((t) => `<text class="tick" x="${x(t)}" y="${pad.top + h + 18}" text-anchor="middle">${t}</text>`)
     .join("");
 
@@ -112,8 +113,7 @@ function build() {
     <path class="wire-line" d="${line(series.wire)}"/>
   </g>
   <line class="cursor" y1="${pad.top}" y2="${pad.top + h}"/>
-  <circle class="wire-dot" r="5"/>
-  <text class="wire-label" text-anchor="end"></text>
+  ${Object.keys(series).map(key => `<circle class="point ${key}" r="5"/>`).join("")}
 </svg>`;
 
   const svg = plot.firstElementChild;
@@ -122,37 +122,41 @@ function build() {
     band: w / (TURNS - 1),
     clip: svg.querySelector("#reveal rect"),
     cursor: svg.querySelector(".cursor"),
-    dot: svg.querySelector(".wire-dot"),
-    tag: svg.querySelector(".wire-label"),
+    points: Object.keys(series).map(key => [key, svg.querySelector(`.point.${key}`)]),
   };
   paint();
 }
 
 function paint() {
   if (!geometry) return;
-  const { x, y, series, band, clip, cursor, dot, tag } = geometry;
+  const { x, y, series, band, clip, cursor, points } = geometry;
   const turn = Math.max(1, Math.min(TURNS, Math.floor(position + 1e-6)));
   const edge = x(position) + (view === "turn" ? band / 2 : 0);
 
   clip.setAttribute("width", Math.max(0, edge + 1));
   cursor.setAttribute("x1", x(turn));
   cursor.setAttribute("x2", x(turn));
-  dot.setAttribute("cx", x(turn));
-  dot.setAttribute("cy", y(series.wire[turn - 1]));
-  tag.setAttribute("x", Math.max(x(turn) - 10, geometry.pad.left + 60));
-  tag.setAttribute("y", y(series.wire[turn - 1]) - 12);
-  tag.textContent = short(series.wire[turn - 1]);
-
-  const values = view === "total" ? TOTAL : SESSION;
-  counters.body.textContent = bytes(values.body[turn - 1]);
-  counters.zstd.textContent = bytes(values.zstd[turn - 1]);
-  counters.wire.textContent = bytes(values.wire[turn - 1]);
+  if (geometry.turn === turn) return;
+  geometry.turn = turn;
+  const labels = [];
+  for (const [key, point] of points) {
+    const value = series[key][turn - 1];
+    point.setAttribute("cx", x(turn));
+    point.setAttribute("cy", y(value));
+    const counter = counters[key];
+    counter.textContent = short(value);
+    counter.title = bytes(value);
+    labels.push(`${counter.previousElementSibling.textContent} ${counter.title}`);
+  }
+  const summary = labels.join(", ");
+  plot.setAttribute("aria-label", summary);
+  range.setAttribute("aria-valuetext", `${turn} / ${TURNS}, ${summary}`);
 
   range.value = String(turn);
   out.textContent = String(turn);
   note.innerHTML =
     turn === 1
-      ? fill(S.seed, { body: fmt.format(SESSION.body[0]), wire: fmt.format(SESSION.wire[0]) })
+      ? fill(S.seed, { wire: fmt.format(SESSION.wire[0]) })
       : fill(S.turn, {
           turn: String(turn),
           body: fmt.format(SESSION.body[turn - 1]),
@@ -168,15 +172,10 @@ function stop() {
 
 function play() {
   stop();
-  if (reduceMotion.matches) {
-    position = TURNS;
-    paint();
-    return;
-  }
   replayButton.textContent = S.stop;
   const start = performance.now();
   const tick = (now) => {
-    const p = Math.min(1, (now - start) / PLAY_MS);
+    const p = Math.min(1, Math.max(0, (now - start) / PLAY_MS));
     position = 1 + p * (TURNS - 1);
     paint();
     if (p < 1) frame = requestAnimationFrame(tick);
@@ -192,15 +191,20 @@ function setView(next) {
 }
 
 viewButtons.forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+function updateMotion() {
+  if (reduceMotion.matches) stop();
+  replayButton.hidden = reduceMotion.matches;
+}
+reduceMotion.addEventListener("change", updateMotion);
+updateMotion();
 replayButton.addEventListener("click", () => (frame ? stop() : play()));
 range.addEventListener("input", () => {
   stop();
   position = Number(range.value);
   paint();
 });
-plot.addEventListener("pointermove", (e) => {
-  // Scrolling under a still pointer also fires pointermove, with no movement.
-  if (e.pointerType !== "mouse" || !geometry || (e.movementX === 0 && e.movementY === 0)) return;
+plot.addEventListener("click", (e) => {
+  if (!geometry) return;
   const rect = plot.getBoundingClientRect();
   const t = 1 + Math.round(((e.clientX - rect.left - geometry.pad.left) / geometry.w) * (TURNS - 1));
   if (t < 1 || t > TURNS) return;

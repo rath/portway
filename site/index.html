@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Portway: a delta-compressing HTTP proxy for coding agents</title>
-<meta name="description" content="A local HTTP proxy for Claude Code, Codex and other LLM agents. Each turn goes over the wire as a zstd delta: about 1 KiB, not the whole context.">
+<meta name="description" content="Portway is an HTTP proxy for Claude Code and Codex. When your agent resends a conversation, Portway sends the changes to a receiver you run. The model gets the full request and counts the same tokens.">
 <meta name="author" content="Jang-Ho Hwang">
 <meta name="theme-color" content="#0f1820">
 <link rel="canonical" href="https://portway.told.me/">
@@ -18,7 +18,7 @@
 <meta property="og:locale" content="en_US">
 <meta property="og:url" content="https://portway.told.me/">
 <meta property="og:title" content="Portway: a delta-compressing HTTP proxy for coding agents">
-<meta property="og:description" content="Coding agents resend their whole conversation every turn. Portway sends only what changed: about a kilobyte per turn, however long the session runs.">
+<meta property="og:description" content="Portway is an HTTP proxy for Claude Code and Codex. When your agent resends a conversation, Portway sends the changes to a receiver you run. The model gets the full request and counts the same tokens.">
 <meta property="og:image" content="https://portway.told.me/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -46,9 +46,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="style.css?v=6f3607978dce">
-<script type="module" src="main.js?v=b8b9b5530beb"></script>
-<script type="module" src="install.js?v=be55ca0cf537"></script>
+<link rel="stylesheet" href="style.css?v=518861078056">
+<script type="module" src="main.js?v=478411368b00"></script>
+<script type="module" src="install.js?v=bcb78c5d38f5"></script>
 <script type="module" src="langmenu.js"></script>
 </head>
 <body>
@@ -61,6 +61,7 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="Primary">
+      <a href="#screens">Dashboards</a>
       <a href="#try">Get started</a>
       <a href="https://github.com/rath/portway/tree/main/docs">Docs</a>
       <a href="https://github.com/rath/portway">GitHub</a>
@@ -86,8 +87,8 @@
 
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero-copy">
-    <h1 id="hero-title">Cut your coding agent’s network traffic.</h1>
-    <p class="lede">Every turn, Claude Code, Codex and other coding agents resend the whole growing conversation. Portway compresses each request against the previous one, so only the difference travels to a Portway receiver, which restores the original and forwards it to the model.</p>
+    <h1 id="hero-title">Keep the context. <span>Shrink the upload.</span></h1>
+    <p class="lede">Portway is an HTTP proxy for Claude Code and Codex. When your agent resends a conversation, Portway sends the changes to a receiver you run. The model gets the full request and counts the same tokens.</p>
     <div class="hero-install">
       <div class="command-block" data-install>
         <div class="install-command">
@@ -101,37 +102,33 @@
       </div>
       <p class="install-note">macOS Apple silicon · Linux x86_64 / ARM64</p>
       <p class="install-links">
-        <a href="#try">Setup guide</a>
-        <a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">Other installation options</a>
+        <a href="#try">Set up Portway<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
+        <a href="#how">How it works</a>
       </p>
     </div>
   </div>
 
   <figure class="monitor" id="monitor">
-    <div class="monitor-head">
-      <figcaption>
-        <strong>One agent session, replayed.</strong>
-        Forty turns through the real binaries. The context starts at 256&nbsp;KiB and
-        grows by 4&nbsp;KiB a turn.
-      </figcaption>
+    <figcaption>40-turn benchmark</figcaption>
+    <div class="monitor-head" hidden>
       <div class="views" role="group" aria-label="Graph view">
-        <button type="button" data-view="total" aria-pressed="true">Running total</button>
+        <button type="button" data-view="total" aria-pressed="true">Total</button>
         <button type="button" data-view="turn" aria-pressed="false">Per turn</button>
       </div>
     </div>
 
     <dl class="readout" aria-live="off">
       <div class="series raw">
-        <dt>Sent by the agent</dt>
-        <dd data-counter="body">13,877,261&nbsp;B</dd>
+        <dt>Original</dt>
+        <dd data-counter="body">13.2&nbsp;MiB</dd>
       </div>
       <div class="series zstd">
-        <dt>zstd alone</dt>
-        <dd data-counter="zstd">3,114,150&nbsp;B</dd>
+        <dt>zstd only</dt>
+        <dd data-counter="zstd">3.0&nbsp;MiB</dd>
       </div>
       <div class="series wire">
-        <dt>Portway on the wire</dt>
-        <dd data-counter="wire">101,551&nbsp;B</dd>
+        <dt>Portway</dt>
+        <dd data-counter="wire">99&nbsp;KiB</dd>
       </div>
     </dl>
 
@@ -143,12 +140,13 @@
       </noscript>
     </div>
 
-    <div class="scrub">
+    <div class="scrub" hidden>
       <button type="button" class="replay" data-replay>Replay</button>
-      <label for="turn">Turn <output id="turn-out" for="turn">40</output> of 40</label>
+      <label for="turn">Turn <span id="turn-out" aria-hidden="true">40</span> of 40</label>
       <input id="turn" type="range" min="1" max="40" value="40" step="1">
     </div>
-    <p class="turn-note" data-turn-note>Turn 40: the agent sent <b>429,900</b> bytes and <b class="w">1,029</b> crossed the wire.</p>
+    <p class="turn-note" data-turn-note>Turn 40 took <b class="w">1,029 B</b> to send a <b>429,900 B</b> request.</p>
+    <p class="method">Simulated conversation, starting at 256 KiB and adding 4 KiB per turn.</p>
   </figure>
 </section>
 
@@ -160,8 +158,8 @@
       <button type="button" data-screen="console" aria-pressed="true">Browser</button>
       <button type="button" data-screen="tui" aria-pressed="false">Terminal</button>
     </div>
-    <a class="shot" href="screens/console.webp" data-shot="console"><img src="screens/console.webp" width="1120" height="700" alt="The browser console: 41 requests, 61.8 MB (91 percent) of upload saved, the upstreams in use and a per-turn request size chart."></a>
-    <a class="shot" href="screens/tui.webp" data-shot="tui" hidden><img loading="lazy" src="screens/tui.webp" width="1058" height="675" alt="The terminal dashboard: Claude Code turns of 10.9 MB sent as a few kilobytes each, beside Codex and other models, with 96 percent of the upload saved."></a>
+    <a class="shot" href="screens/console.webp?v=ece1d18e96ff" data-shot="console"><img src="screens/console.webp?v=ece1d18e96ff" width="1120" height="700" alt="The browser console: 41 requests, 61.8 MB (91 percent) of upload saved, the upstreams in use and a per-turn request size chart."></a>
+    <a class="shot" href="screens/tui.webp?v=686e7bfff119" data-shot="tui" hidden><img loading="lazy" src="screens/tui.webp?v=686e7bfff119" width="1058" height="675" alt="The terminal dashboard: Claude Code turns of 10.9 MB sent as a few kilobytes each, beside Codex and other models, with 96 percent of the upload saved."></a>
   </figure>
 </section>
 

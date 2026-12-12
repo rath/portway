@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Portway: コーディングエージェント向けの差分圧縮 HTTP プロキシ</title>
-<meta name="description" content="Claude Code、Codex などの LLM エージェント向けのローカル HTTP プロキシ。毎ターンのリクエストは zstd の差分として回線を渡ります。コンテキスト全体ではなく、およそ 1 KiB です。">
+<meta name="description" content="Portway は Claude Code や Codex 向けの HTTP プロキシです。会話を再送するとき、自分で運用する受信側まで差分だけを送ります。モデルに届くリクエストもトークン数も変わりません。">
 <meta name="author" content="Jang-Ho Hwang">
 <meta name="theme-color" content="#0f1820">
 <link rel="canonical" href="https://portway.told.me/ja/">
@@ -18,7 +18,7 @@
 <meta property="og:locale" content="ja_JP">
 <meta property="og:url" content="https://portway.told.me/ja/">
 <meta property="og:title" content="Portway: コーディングエージェント向けの差分圧縮 HTTP プロキシ">
-<meta property="og:description" content="コーディングエージェントは毎ターン、会話全体を送り直します。Portway が送るのは変わった部分だけです。セッションがどれだけ長くても、1 ターンあたりおよそ 1 キロバイト。">
+<meta property="og:description" content="Portway は Claude Code や Codex 向けの HTTP プロキシです。会話を再送するとき、自分で運用する受信側まで差分だけを送ります。モデルに届くリクエストもトークン数も変わりません。">
 <meta property="og:image" content="https://portway.told.me/og-ja.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -47,9 +47,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=6f3607978dce">
-<script type="module" src="../main.js?v=b8b9b5530beb"></script>
-<script type="module" src="../install.js?v=be55ca0cf537"></script>
+<link rel="stylesheet" href="../style.css?v=518861078056">
+<script type="module" src="../main.js?v=478411368b00"></script>
+<script type="module" src="../install.js?v=bcb78c5d38f5"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
 <body>
@@ -62,6 +62,7 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="主要リンク">
+      <a href="#screens">ダッシュボード</a>
       <a href="#try">はじめに</a>
       <a href="https://github.com/rath/portway/tree/main/docs">ドキュメント</a>
       <a href="https://github.com/rath/portway">GitHub</a>
@@ -87,8 +88,8 @@
 
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero-copy">
-    <h1 id="hero-title"><span>コーディング</span><span>エージェントの</span><span>通信量を削減。</span></h1>
-    <p class="lede">Claude Code や Codex などのコーディングエージェントは、ターンごとに長くなる会話を丸ごと送り直します。Portway は直前のリクエストを基に次のリクエストを圧縮し、レシーバーまでの通信量を減らします。レシーバーは元のリクエストを復元してモデルに転送します。</p>
+    <h1 id="hero-title">会話はそのまま。 <span>送信量を削減。</span></h1>
+    <p class="lede">Portway は Claude Code や Codex 向けの HTTP プロキシです。会話を再送するとき、自分で運用する受信側まで差分だけを送ります。モデルに届くリクエストもトークン数も変わりません。</p>
     <div class="hero-install">
       <div class="command-block" data-install>
         <div class="install-command">
@@ -102,16 +103,15 @@
       </div>
       <p class="install-note">macOS Apple シリコン · Linux x86_64 / ARM64</p>
       <p class="install-links">
-        <a href="#try">設定ガイド</a>
-        <a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">その他のインストール方法</a>
+        <a href="#try">Portway を設定<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
+        <a href="#how">仕組み</a>
       </p>
     </div>
   </div>
 
   <figure class="monitor" id="monitor">
-    <div class="monitor-head">
-      <figcaption>
-        <strong>実際のエージェントセッションをそのまま再生しました。</strong>本物のバイナリで 40 ターン走らせています。コンテキストは 256&nbsp;KiB から始まり、1 ターンごとに 4&nbsp;KiB 増えます。</figcaption>
+    <figcaption>40 ターンの計測</figcaption>
+    <div class="monitor-head" hidden>
       <div class="views" role="group" aria-label="グラフ表示">
         <button type="button" data-view="total" aria-pressed="true">累計</button>
         <button type="button" data-view="turn" aria-pressed="false">ターンごと</button>
@@ -120,16 +120,16 @@
 
     <dl class="readout" aria-live="off">
       <div class="series raw">
-        <dt>エージェントが送った量</dt>
-        <dd data-counter="body">13,877,261&nbsp;B</dd>
+        <dt>圧縮前</dt>
+        <dd data-counter="body">13.2&nbsp;MiB</dd>
       </div>
       <div class="series zstd">
         <dt>zstd のみ</dt>
-        <dd data-counter="zstd">3,114,150&nbsp;B</dd>
+        <dd data-counter="zstd">3.0&nbsp;MiB</dd>
       </div>
       <div class="series wire">
-        <dt>Portway が回線に載せた量</dt>
-        <dd data-counter="wire">101,551&nbsp;B</dd>
+        <dt>Portway</dt>
+        <dd data-counter="wire">99&nbsp;KiB</dd>
       </div>
     </dl>
 
@@ -140,12 +140,13 @@
       </noscript>
     </div>
 
-    <div class="scrub">
+    <div class="scrub" hidden>
       <button type="button" class="replay" data-replay>再生</button>
-      <label for="turn"><output id="turn-out" for="turn">40</output> / 40 ターン</label>
+      <label for="turn"><span id="turn-out" aria-hidden="true">40</span> / 40 ターン</label>
       <input id="turn" type="range" min="1" max="40" value="40" step="1">
     </div>
-    <p class="turn-note" data-turn-note>40 ターン目：エージェントは <b>429,900</b> バイトを送信し、回線を通過したのは <b class="w">1,029</b> バイトでした。</p>
+    <p class="turn-note" data-turn-note>40 ターン目は <b>429,900 B</b> のリクエストを <b class="w">1,029 B</b> で送りました。</p>
+    <p class="method">256 KiB から始まり、毎ターン 4 KiB 増える模擬会話で計測しました。</p>
   </figure>
 </section>
 
@@ -157,8 +158,8 @@
       <button type="button" data-screen="console" aria-pressed="true">ブラウザー</button>
       <button type="button" data-screen="tui" aria-pressed="false">ターミナル</button>
     </div>
-    <a class="shot" href="../screens/console.webp" data-shot="console"><img src="../screens/console.webp" width="1120" height="700" alt="ブラウザーコンソール：リクエスト 41 件、61.8 MB（91%）のアップロード削減、使用中のアップストリーム表とターンごとのリクエストサイズのグラフ"></a>
-    <a class="shot" href="../screens/tui.webp" data-shot="tui" hidden><img loading="lazy" src="../screens/tui.webp" width="1058" height="675" alt="ターミナルダッシュボード：Claude Code の 10.9 MB のリクエストが数 KB で送られ、Codex などほかのモデルと合わせてアップロードの 96% が削減されている"></a>
+    <a class="shot" href="../screens/console.webp?v=ece1d18e96ff" data-shot="console"><img src="../screens/console.webp?v=ece1d18e96ff" width="1120" height="700" alt="ブラウザーコンソール：リクエスト 41 件、61.8 MB（91%）のアップロード削減、使用中のアップストリーム表とターンごとのリクエストサイズのグラフ"></a>
+    <a class="shot" href="../screens/tui.webp?v=686e7bfff119" data-shot="tui" hidden><img loading="lazy" src="../screens/tui.webp?v=686e7bfff119" width="1058" height="675" alt="ターミナルダッシュボード：Claude Code の 10.9 MB のリクエストが数 KB で送られ、Codex などほかのモデルと合わせてアップロードの 96% が削減されている"></a>
   </figure>
 </section>
 

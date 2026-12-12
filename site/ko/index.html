@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Portway: 코딩 에이전트를 위한 델타 압축 HTTP 프록시</title>
-<meta name="description" content="Claude Code, Codex를 비롯한 LLM 에이전트를 위한 로컬 HTTP 프록시. 매 턴이 zstd 델타로 회선을 건너갑니다. 컨텍스트 전체가 아니라 약 1 KiB입니다.">
+<meta name="description" content="Portway는 Claude Code와 Codex를 위한 HTTP 프록시입니다. 에이전트가 매번 대화를 다시 보내도 직접 운영하는 수신기까지는 바뀐 부분만 전송합니다. 모델이 받는 요청과 토큰 수는 그대로입니다.">
 <meta name="author" content="Jang-Ho Hwang">
 <meta name="theme-color" content="#0f1820">
 <link rel="canonical" href="https://portway.told.me/ko/">
@@ -18,7 +18,7 @@
 <meta property="og:locale" content="ko_KR">
 <meta property="og:url" content="https://portway.told.me/ko/">
 <meta property="og:title" content="Portway: 코딩 에이전트를 위한 델타 압축 HTTP 프록시">
-<meta property="og:description" content="코딩 에이전트는 매 턴 대화 전체를 다시 보냅니다. Portway는 달라진 부분만 보냅니다. 세션이 아무리 길어져도 턴당 약 1킬로바이트입니다.">
+<meta property="og:description" content="Portway는 Claude Code와 Codex를 위한 HTTP 프록시입니다. 에이전트가 매번 대화를 다시 보내도 직접 운영하는 수신기까지는 바뀐 부분만 전송합니다. 모델이 받는 요청과 토큰 수는 그대로입니다.">
 <meta property="og:image" content="https://portway.told.me/og-ko.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -47,9 +47,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=6f3607978dce">
-<script type="module" src="../main.js?v=b8b9b5530beb"></script>
-<script type="module" src="../install.js?v=be55ca0cf537"></script>
+<link rel="stylesheet" href="../style.css?v=518861078056">
+<script type="module" src="../main.js?v=478411368b00"></script>
+<script type="module" src="../install.js?v=bcb78c5d38f5"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
 <body>
@@ -62,6 +62,7 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="주요 링크">
+      <a href="#screens">대시보드</a>
       <a href="#try">시작하기</a>
       <a href="https://github.com/rath/portway/tree/main/docs">문서</a>
       <a href="https://github.com/rath/portway">GitHub</a>
@@ -87,8 +88,8 @@
 
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero-copy">
-    <h1 id="hero-title"><span>코딩 에이전트의</span> <span>네트워크 전송량을</span> <span>줄이세요.</span></h1>
-    <p class="lede">Claude Code, Codex 같은 코딩 에이전트는 턴마다 그동안 쌓인 대화를 통째로 다시 보냅니다. Portway는 직전 요청을 기준으로 다음 요청을 압축해, 달라진 부분만 수신기까지 보냅니다. 수신기는 원래 요청을 복원해 모델에 전달합니다.</p>
+    <h1 id="hero-title">대화는 그대로, <span>업로드는 가볍게.</span></h1>
+    <p class="lede">Portway는 Claude Code와 Codex를 위한 HTTP 프록시입니다. 에이전트가 매번 대화를 다시 보내도 직접 운영하는 수신기까지는 바뀐 부분만 전송합니다. 모델이 받는 요청과 토큰 수는 그대로입니다.</p>
     <div class="hero-install">
       <div class="command-block" data-install>
         <div class="install-command">
@@ -102,19 +103,15 @@
       </div>
       <p class="install-note">macOS Apple silicon · Linux x86_64 / ARM64</p>
       <p class="install-links">
-        <a href="#try">설정 가이드</a>
-        <a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">다른 설치 방법</a>
+        <a href="#try">Portway 설정하기<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
+        <a href="#how">작동 원리</a>
       </p>
     </div>
   </div>
 
   <figure class="monitor" id="monitor">
-    <div class="monitor-head">
-      <figcaption>
-        <strong>에이전트 세션 하나를 그대로 재생했습니다.</strong>
-        실제 바이너리로 40턴을 돌렸습니다. 컨텍스트는 256&nbsp;KiB에서 시작해
-        턴마다 4&nbsp;KiB씩 늘어납니다.
-      </figcaption>
+    <figcaption>40턴 벤치마크</figcaption>
+    <div class="monitor-head" hidden>
       <div class="views" role="group" aria-label="그래프 보기">
         <button type="button" data-view="total" aria-pressed="true">누적</button>
         <button type="button" data-view="turn" aria-pressed="false">턴별</button>
@@ -123,16 +120,16 @@
 
     <dl class="readout" aria-live="off">
       <div class="series raw">
-        <dt>에이전트가 보낸 양</dt>
-        <dd data-counter="body">13,877,261&nbsp;B</dd>
+        <dt>원본</dt>
+        <dd data-counter="body">13.2&nbsp;MiB</dd>
       </div>
       <div class="series zstd">
-        <dt>zstd만 썼을 때</dt>
-        <dd data-counter="zstd">3,114,150&nbsp;B</dd>
+        <dt>일반 zstd</dt>
+        <dd data-counter="zstd">3.0&nbsp;MiB</dd>
       </div>
       <div class="series wire">
-        <dt>실제로 전송된 양</dt>
-        <dd data-counter="wire">101,551&nbsp;B</dd>
+        <dt>Portway</dt>
+        <dd data-counter="wire">99&nbsp;KiB</dd>
       </div>
     </dl>
 
@@ -144,12 +141,13 @@
       </noscript>
     </div>
 
-    <div class="scrub">
+    <div class="scrub" hidden>
       <button type="button" class="replay" data-replay>재생</button>
-      <label for="turn"><output id="turn-out" for="turn">40</output> / 40턴</label>
+      <label for="turn"><span id="turn-out" aria-hidden="true">40</span> / 40턴</label>
       <input id="turn" type="range" min="1" max="40" value="40" step="1">
     </div>
-    <p class="turn-note" data-turn-note>40턴: 에이전트가 <b>429,900</b>바이트를 보냈고, 실제로 전송된 것은 <b class="w">1,029</b>바이트입니다.</p>
+    <p class="turn-note" data-turn-note>40턴의 요청 원본은 <b>429,900 B</b>, 전송량은 <b class="w">1,029 B</b>입니다.</p>
+    <p class="method">256 KiB로 시작해 매 턴 4 KiB씩 늘어나는 합성 대화로 측정했습니다.</p>
   </figure>
 </section>
 
@@ -161,8 +159,8 @@
       <button type="button" data-screen="console" aria-pressed="true">브라우저</button>
       <button type="button" data-screen="tui" aria-pressed="false">터미널</button>
     </div>
-    <a class="shot" href="../screens/console.webp" data-shot="console"><img src="../screens/console.webp" width="1120" height="700" alt="브라우저 콘솔: 요청 41건, 61.8 MB(91%) 업로드 절약, 사용 중인 업스트림 표와 턴별 요청 크기 차트"></a>
-    <a class="shot" href="../screens/tui.webp" data-shot="tui" hidden><img loading="lazy" src="../screens/tui.webp" width="1058" height="675" alt="터미널 대시보드: Claude Code의 10.9 MB 요청이 몇 KB로 전송되고, Codex 등 다른 모델과 함께 업로드의 96%가 절약된 모습"></a>
+    <a class="shot" href="../screens/console.webp?v=ece1d18e96ff" data-shot="console"><img src="../screens/console.webp?v=ece1d18e96ff" width="1120" height="700" alt="브라우저 콘솔: 요청 41건, 61.8 MB(91%) 업로드 절약, 사용 중인 업스트림 표와 턴별 요청 크기 차트"></a>
+    <a class="shot" href="../screens/tui.webp?v=686e7bfff119" data-shot="tui" hidden><img loading="lazy" src="../screens/tui.webp?v=686e7bfff119" width="1058" height="675" alt="터미널 대시보드: Claude Code의 10.9 MB 요청이 몇 KB로 전송되고, Codex 등 다른 모델과 함께 업로드의 96%가 절약된 모습"></a>
   </figure>
 </section>
 
