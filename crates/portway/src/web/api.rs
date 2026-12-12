@@ -122,12 +122,12 @@ pub fn flight(view: &FlightView) -> Value {
 }
 
 /// The oldest `FLIGHTS_SHOWN`, which are the ones worth looking at.
-pub fn flights(at_unix: f64, views: &[FlightView]) -> Value {
+pub fn flights(at_unix: f64, total: usize, views: &[FlightView]) -> Value {
     json!({
         "at_unix": at_unix,
-        "total": views.len(),
-        "more": views.len().saturating_sub(FLIGHTS_SHOWN),
-        "list": views.iter().take(FLIGHTS_SHOWN).map(flight).collect::<Vec<_>>(),
+        "total": total,
+        "more": total.saturating_sub(views.len()),
+        "list": views.iter().map(flight).collect::<Vec<_>>(),
     })
 }
 

@@ -255,14 +255,18 @@ impl Flights {
 
     /// Every flight, oldest first.
     pub fn views(&self) -> Vec<FlightView> {
-        let flights: Vec<Arc<Flight>> = self
-            .map
-            .lock()
-            .expect("flights")
-            .values()
-            .cloned()
-            .collect();
-        flights.iter().map(|flight| flight.view()).collect()
+        self.oldest(usize::MAX).1
+    }
+
+    /// The total and at most `limit` oldest flights from the same registry
+    /// read, without scanning the remainder for per-upstream counts.
+    pub fn oldest(&self, limit: usize) -> (usize, Vec<FlightView>) {
+        let (total, flights) = {
+            let map = self.map.lock().expect("flights");
+            let flights: Vec<_> = map.values().take(limit).cloned().collect();
+            (map.len(), flights)
+        };
+        (total, flights.iter().map(|flight| flight.view()).collect())
     }
 
     /// Count every flight, but only clone and inspect the oldest `limit`.
@@ -301,6 +305,13 @@ mod tests {
 
         let views = flights.views();
         assert_eq!(views.len(), 2);
+        let (total, first_only) = flights.oldest(1);
+        assert_eq!(
+            (total, first_only.len(), first_only[0].id),
+            (2, 1, first.id())
+        );
+        let (total, none) = flights.oldest(0);
+        assert_eq!((total, none.len()), (2, 0));
         assert_eq!(views[0].path, "/v1/chat/completions");
         assert_eq!(views[0].phase, Phase::Upload);
         // Nothing to send: waiting on the answer from the start.

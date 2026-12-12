@@ -64,7 +64,16 @@ struct Inner {
     /// The router the last sample read; a different one is a reload.
     router: Option<Arc<Router>>,
     /// Last flight state common to every subscriber.
-    flights_sent: Option<Vec<Signature>>,
+    flights_sent: Option<(usize, Vec<Signature>)>,
+}
+
+impl Inner {
+    /// Recorded feeds have no router and therefore no live flight list.
+    fn flights(&self) -> Option<(usize, Vec<FlightView>)> {
+        self.router
+            .as_ref()
+            .map(|router| router.telemetry().flights().oldest(api::FLIGHTS_SHOWN))
+    }
 }
 
 pub struct Shared {
@@ -109,12 +118,8 @@ impl Shared {
         // The next sample must reach it even if older pages saw no change.
         inner.flights_sent = None;
         let flights = inner
-            .router
-            .as_ref()
-            .filter(|_| !self.recorded)
-            .map(|router| {
-                api::flights(logfmt::epoch(), &router.telemetry().flights().views()).to_string()
-            });
+            .flights()
+            .map(|(total, views)| api::flights(logfmt::epoch(), total, &views).to_string());
         Ok((receiver, backlog, flights))
     }
 
@@ -142,10 +147,8 @@ impl Shared {
             let board = &inner.board;
             header["uptime_s"] = json!(uptime(board));
             let flights = inner
-                .router
-                .as_ref()
-                .filter(|_| !self.recorded)
-                .map(|router| api::flights(logfmt::epoch(), &router.telemetry().flights().views()));
+                .flights()
+                .map(|(total, views)| api::flights(logfmt::epoch(), total, &views));
             let body = json!({
                 "header": header,
                 "model_aliases": &*self.aliases.get(),
@@ -340,15 +343,14 @@ fn send_flights(shared: &Shared) {
     // Serialize sampling and publication with resume, so a late broadcast
     // cannot overwrite a newer flight snapshot on a freshly opened stream.
     let mut inner = shared.inner.lock().expect("web board");
-    let Some(router) = inner.router.as_ref() else {
+    let Some((total, views)) = inner.flights() else {
         return;
     };
-    let views = router.telemetry().flights().views();
-    let now: Vec<Signature> = views.iter().map(signature).collect();
+    let now = (total, views.iter().map(signature).collect());
     if inner.flights_sent.as_ref() == Some(&now) {
         return;
     }
-    let frame = api::flights(logfmt::epoch(), &views).to_string();
+    let frame = api::flights(logfmt::epoch(), total, &views).to_string();
     inner.flights_sent = Some(now);
     let _ = shared.frames.send(Frame::Flights(Arc::from(frame)));
 }
@@ -393,6 +395,31 @@ mod tests {
         assert_ne!(first, second);
         request.progress(100, 60, 30);
         assert_ne!(second, signature(&request.view()));
+    }
+
+    #[test]
+    fn a_change_outside_the_visible_flights_still_updates_the_total() {
+        let router = Router::single(&Default::default(), "http://example.test", None).unwrap();
+        let shared = Shared::new(false, Default::default());
+        shared.inner.lock().unwrap().router = Some(Arc::clone(&router));
+        let flights = router.telemetry().flights();
+        let begin = || flights.begin("upstream", "", &http::Method::GET, "/", 0);
+        for _ in 0..api::FLIGHTS_SHOWN {
+            begin();
+        }
+        let (mut receiver, _, _) = shared.resume(0).unwrap();
+        send_flights(&shared);
+        receiver.try_recv().unwrap();
+
+        begin();
+        send_flights(&shared);
+        let Frame::Flights(frame) = receiver.try_recv().unwrap() else {
+            panic!("expected an updated flight count")
+        };
+        let data: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(data["list"].as_array().unwrap().len(), api::FLIGHTS_SHOWN);
+        assert_eq!(data["total"], api::FLIGHTS_SHOWN + 1);
+        assert_eq!(data["more"], 1);
     }
 
     #[test]
