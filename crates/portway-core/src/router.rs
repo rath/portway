@@ -122,6 +122,10 @@ impl Router {
             config: config.clone(),
         }))
     }
+    /// The effective forwarding settings shared by this router's routes.
+    pub fn config(&self) -> &ForwarderConfig {
+        &self.config
+    }
     pub fn telemetry(&self) -> &Arc<Telemetry> {
         &self.config.telemetry
     }

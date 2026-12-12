@@ -398,6 +398,8 @@ function onTick(tick) {
   applyTotals(tick);
   state.bars.push(tick.bars_push, tick.bars_total);
   state.traffic.merge(tick.traffic_tail);
+  // A reload between snapshot and subscription can miss the control frame.
+  if (tick.coding != null) state.header.coding = tick.coding;
   if (tick.generation !== state.generation) state.generation = tick.generation;
   invalidate("header", "hud", "models", "charts", "insights");
   if (state.flights.list.length) invalidate("flights", "detail");
@@ -406,6 +408,7 @@ function onTick(tick) {
 function onControl(control) {
   if (control.event === "reloaded") {
     state.generation = control.generation;
+    if (control.coding != null) state.header.coding = control.coding;
     toast(`configuration reloaded: ${control.routes} route(s); per-model counters restart`, "good");
     invalidate("header");
   } else if (control.event === "stopping") {

@@ -5,8 +5,6 @@ use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 
 use clap::Parser;
-#[cfg(any(feature = "tui", feature = "web"))]
-use portway::cli::CodingArg;
 use portway::cli::{Args, Mode};
 use portway::config::Config;
 use portway::control::{self, PricesCell, RouterCell};
@@ -299,7 +297,6 @@ async fn run(
                     events,
                     header: web::Header {
                         listen: format!("http://{listen_addr}/v1"),
-                        coding: coding_label(&config.compression),
                         mode: if daemon.is_some() {
                             web::Mode::Daemon
                         } else {
@@ -410,7 +407,7 @@ async fn run(
         });
         let header = Header {
             listen: format!("http://{listen_addr}/v1"),
-            coding: coding_label(&config.compression),
+            coding: portway::board::configured_coding(&router),
             watching: None,
         };
         let (dashboard, quit) = tui::start(
@@ -561,7 +558,6 @@ fn web_watching(
             events: receiver,
             header: web::Header {
                 listen: format!("http://{listen_addr}/v1"),
-                coding: String::new(),
                 mode: web::Mode::Attached,
                 window: Some(watch::WINDOW),
             },
@@ -650,23 +646,6 @@ async fn recv_signal(stream: &mut Option<tokio::signal::unix::Signal>) {
         }
         None => std::future::pending::<()>().await,
     }
-}
-
-/// What the header line says the compressor was asked to do. The coding each
-/// upstream actually negotiated is in the model table.
-#[cfg(any(feature = "tui", feature = "web"))]
-fn coding_label(args: &portway_core::ForwarderConfig) -> String {
-    let want = match args.coding {
-        CodingArg::Auto => "auto",
-        CodingArg::Zstd => "zstd",
-        CodingArg::Gzip => "gzip",
-        CodingArg::Off => return "off".to_string(),
-    };
-    format!(
-        "{want} L{} >={}",
-        args.level,
-        logfmt::human(args.min_bytes as u64)
-    )
 }
 
 /// SIGTERM and SIGINT stop the forwarder in every mode, which is what lets the

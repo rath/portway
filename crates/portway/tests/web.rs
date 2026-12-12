@@ -678,6 +678,50 @@ async fn record_at(port: u16, body: &str, path: &str) {
     let _ = response.into_body().collect().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshots_follow_the_effective_compression_config_after_reload() {
+    let upstream = upstream(Health::Json(vec!["zstd"]), Reply::Ok).await;
+    let dir = data_dir("reload-coding");
+    let config = config(&dir, &upstream.base);
+    let (child, launched) = spawn_console(
+        &dir,
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "--port",
+            "0",
+            "--level",
+            "3",
+        ],
+    );
+    let mut page = Page::new(launched.port);
+    page.sign_in(&launched.token).await;
+    let coding = async || page.get("/api/snapshot").await.json()["header"]["coding"].clone();
+    assert_eq!(coding().await, "auto L3 >=1KB");
+
+    let write = |coding: &str| {
+        let text = format!(
+            "upstream = {:?}\n[compression]\ncoding = {coding:?}\nlevel = 7\nmin_bytes = 4096\n",
+            upstream.base
+        );
+        std::fs::write(&config, text).unwrap();
+    };
+    write("zstd");
+    assert_eq!(page.post("/api/reload").await.status, StatusCode::OK);
+    assert_eq!(coding().await, "zstd L3 >=4KB");
+    write("invalid");
+    assert_eq!(
+        page.post("/api/reload").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(coding().await, "zstd L3 >=4KB");
+    write("off");
+    assert_eq!(page.post("/api/reload").await.status, StatusCode::OK);
+    assert_eq!(coding().await, "off");
+    drop(child);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A reload carries the price table with the routes: a table added — or a rate
 /// edited — in the file the daemon rereads applies to what the console has
 /// already recorded, with no restart to drop the requests in flight.

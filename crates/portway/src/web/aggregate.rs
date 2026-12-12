@@ -305,6 +305,7 @@ fn sample(shared: &Shared, feed: &Feed) {
                 shared.announce(json!({
                     "event": "reloaded",
                     "generation": generation,
+                    "coding": crate::board::configured_coding(&router),
                     "routes": router.routes().len(),
                 }));
             }
@@ -372,6 +373,7 @@ fn send_tick(shared: &Shared, bars_sent: &mut u64) {
             "bars_total": board.bars_pushed,
             "traffic_tail": api::traffic(board, TRAFFIC_TAIL),
             "generation": inner.generation,
+            "coding": inner.router.as_deref().map(crate::board::configured_coding),
             "model_aliases": &*shared.aliases.get(),
         })
     };
@@ -383,6 +385,39 @@ fn send_tick(shared: &Shared, bars_sent: &mut u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reloads_publish_the_new_coding_to_current_and_late_subscribers() {
+        let make = |coding| {
+            let config = portway_core::ForwarderConfig {
+                coding,
+                ..Default::default()
+            };
+            Router::single(&config, "http://example.test", None).unwrap()
+        };
+        let cell = crate::control::cell(&make(portway_core::CodingPreference::Auto), None);
+        let shared = Shared::new(false, Default::default());
+        let feed = Feed::Live(Arc::clone(&cell));
+        sample(&shared, &feed);
+        let (mut current, _, _) = shared.resume(0).unwrap();
+        cell.try_write().unwrap().router = make(portway_core::CodingPreference::Off);
+        sample(&shared, &feed);
+        let Frame::Control(frame) = current.try_recv().unwrap() else {
+            panic!("expected a reload notice")
+        };
+        let notice: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(notice["coding"], "off");
+
+        let (mut late, _, _) = shared.resume(0).unwrap();
+        let mut bars_sent = 0;
+        send_tick(&shared, &mut bars_sent);
+        let Frame::Tick(frame) = late.try_recv().unwrap() else {
+            panic!("expected a tick")
+        };
+        let tick: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(tick["generation"], notice["generation"]);
+        assert_eq!(tick["coding"], "off");
+    }
 
     #[test]
     fn a_flight_broadcast_includes_progress_on_either_wire() {

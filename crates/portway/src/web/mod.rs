@@ -77,7 +77,6 @@ impl Mode {
 /// The header line: what the terminal dashboard prints across its top.
 pub struct Header {
     pub listen: String,
-    pub coding: String,
     pub mode: Mode,
     /// The window an attached console reads, in the slot a live one shows its
     /// coding in.
@@ -188,7 +187,6 @@ impl Console {
         let started_unix = logfmt::epoch();
         let header = json!({
             "listen": header.listen,
-            "coding": header.coding,
             "mode": header.mode.name(),
             "window_s": header.window.map(|window| window.as_secs()),
             "pid": std::process::id(),

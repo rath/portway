@@ -462,6 +462,24 @@ pub fn mean(samples: &VecDeque<f64>) -> Option<f64> {
     Some(samples.iter().sum::<f64>() / samples.len() as f64)
 }
 
+/// The requested coding shown in the header. The model table shows what
+/// each upstream actually negotiated.
+pub fn configured_coding(router: &Router) -> String {
+    use portway_core::CodingPreference;
+    let config = router.config();
+    let want = match config.coding {
+        CodingPreference::Auto => "auto",
+        CodingPreference::Zstd => "zstd",
+        CodingPreference::Gzip => "gzip",
+        CodingPreference::Off => return "off".to_string(),
+    };
+    format!(
+        "{want} L{} >={}",
+        config.level,
+        crate::logfmt::human(config.min_bytes as u64)
+    )
+}
+
 /// `zstd+dcz`, `zstd`, or `identity`: what a model's uploads go out as.
 pub fn coding_label(coding: Coding, dict: bool) -> String {
     match coding {
