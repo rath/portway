@@ -1,13 +1,30 @@
-//! What the dashboard is drawn in, by role. The view asks for `dim` or `wire`,
-//! never for a color, so a theme is a palette and nothing else.
-//!
-//! Besides the terminal's own colors, the themes are the web console's, under
-//! the same ids. Catppuccin's two flavors are its published palette as is;
-//! the others have the console's values (`webui/static/js/themes.js`; a test
-//! holds the two together), which are tuned from the published ones where
-//! those fall short of its contrast tests.
+//! Terminal palettes, by role. The named themes keep their web console ids,
+//! but use colors tuned for dense text, selected rows and stacked block charts.
 
 use ratatui::style::{Color, Modifier, Style};
+
+/// Request rows put several different units side by side. Keep their colors
+/// independent of the summary, chart fills and warning indicators.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EventColors {
+    pub model: Color,
+    pub raw: Color,
+    pub wire: Color,
+    pub saving: Color,
+    pub duration: Color,
+    pub ttfb: Color,
+    pub rate: Color,
+}
+
+/// Each token count and its charge share a color in both usage views.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UsageColors {
+    pub model: Color,
+    pub input: Color,
+    pub read: Color,
+    pub write: Color,
+    pub output: Color,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -24,22 +41,24 @@ pub struct Theme {
     /// The chrome a reader acts on: keys, popup borders, the window in force.
     pub accent: Color,
     pub on_accent: Color,
-    /// The body before compression, and the bytes that actually left.
+    /// Chart series for the original body and the bytes that actually left.
     pub raw: Color,
     pub wire: Color,
     pub good: Color,
+    /// The console's warning color, including slow or interrupted requests.
     pub time: Color,
     pub bad: Color,
     pub model: Color,
+    pub events: EventColors,
+    pub usage: UsageColors,
     /// Behind a highlighted line, on the surface and on a popup. `None` for a
     /// theme that paints no background, where the line is reversed instead.
     pub select: Option<Color>,
     pub select_raised: Option<Color>,
 }
 
-/// The 16 terminal colors only: the dashboard sits inside whatever theme the
-/// terminal already has, paints no background of its own, and reverses a
-/// highlighted line rather than choosing a color to put behind it.
+/// Inherit the terminal's foreground and background. Only warnings and
+/// failures need a hue from its ANSI palette.
 pub static TERMINAL: Theme = Theme {
     id: "terminal",
     name: "Terminal",
@@ -48,21 +67,38 @@ pub static TERMINAL: Theme = Theme {
     border: Color::DarkGray,
     text: Color::Reset,
     dim: Color::DarkGray,
-    accent: Color::Cyan,
+    accent: Color::Reset,
     on_accent: Color::Reset,
-    raw: Color::Blue,
-    wire: Color::Cyan,
-    good: Color::Green,
+    raw: Color::DarkGray,
+    wire: Color::Reset,
+    good: Color::Reset,
     time: Color::Yellow,
     bad: Color::Red,
-    model: Color::Magenta,
+    model: Color::Reset,
+    events: EventColors {
+        model: Color::Reset,
+        raw: Color::DarkGray,
+        wire: Color::Reset,
+        saving: Color::Reset,
+        duration: Color::DarkGray,
+        ttfb: Color::Reset,
+        rate: Color::Reset,
+    },
+    usage: UsageColors {
+        model: Color::Reset,
+        input: Color::Reset,
+        read: Color::Reset,
+        write: Color::Reset,
+        output: Color::Reset,
+    },
     select: None,
     select_raised: None,
 };
 
-/// Every theme, in the order the picker lists them.
-pub static THEMES: [&Theme; 8] = [
-    &TERMINAL,
+/// Truecolor themes in picker order. Only the first has an ANSI fallback.
+pub static THEMES: [&Theme; 9] = [
+    &TERMINAL_RGB,
+    &WALNUT,
     &PORTWAY_DARK,
     &CATPPUCCIN_MOCHA,
     &CATPPUCCIN_LATTE,
@@ -72,192 +108,341 @@ pub static THEMES: [&Theme; 8] = [
     &GRUVBOX,
 ];
 
-pub static PORTWAY_DARK: Theme = console(
-    "portway-dark",
-    "Portway Dark",
-    [
-        0x0e1014, 0x15181e, 0x1d2129, 0x2c323d, 0x232833, 0xe6e9ef, 0x9aa3b2, 0x78a9ff, 0x0b1020,
-        0x8ab8ff, 0x6b98f0, 0x27bfa0, 0x4fc46e, 0xe2b342, 0xff6b6b, 0xd08cf5,
-    ],
-);
-pub static CATPPUCCIN_MOCHA: Theme = catppuccin(
-    "catppuccin-mocha",
-    "Catppuccin Mocha",
-    Flavor {
-        base: 0x1e1e2e,
-        surface0: 0x313244,
-        overlay0: 0x6c7086,
-        overlay2: 0x9399b2,
-        subtext0: 0xa6adc8,
-        text: 0xcdd6f4,
-        mauve: 0xcba6f7,
-        blue: 0x89b4fa,
-        teal: 0x94e2d5,
-        green: 0xa6e3a1,
-        yellow: 0xf9e2af,
-        red: 0xf38ba8,
-    },
-);
-pub static CATPPUCCIN_LATTE: Theme = catppuccin(
-    "catppuccin-latte",
-    "Catppuccin Latte",
-    Flavor {
-        base: 0xeff1f5,
-        surface0: 0xccd0da,
-        overlay0: 0x9ca0b0,
-        overlay2: 0x7c7f93,
-        subtext0: 0x6c6f85,
-        text: 0x4c4f69,
-        mauve: 0x8839ef,
-        blue: 0x1e66f5,
-        teal: 0x179299,
-        green: 0x40a02b,
-        yellow: 0xdf8e1d,
-        red: 0xd20f39,
-    },
-);
-pub static TOKYO_NIGHT: Theme = console(
-    "tokyo-night",
-    "Tokyo Night",
-    [
-        0x16161e, 0x1a1b26, 0x24283b, 0x2f3549, 0x232433, 0xc0caf5, 0x9aa5ce, 0x7aa2f7, 0x16161e,
-        0x7dcfff, 0x7a95f5, 0x35c7ad, 0x9ece6a, 0xe0af68, 0xf7768e, 0xbb9af7,
-    ],
-);
-pub static NORD: Theme = console(
-    "nord",
-    "Nord",
-    [
-        0x2e3440, 0x2e3440, 0x3b4252, 0x4c566a, 0x3b4252, 0xeceff4, 0xc0c8d6, 0x9fd3e0, 0x2e3440,
-        0x88c0d0, 0x8fb0f0, 0x62d0a8, 0xb4cf9c, 0xebcb8b, 0xf0a0a6, 0xd8b6d3,
-    ],
-);
-pub static DRACULA: Theme = console(
-    "dracula",
-    "Dracula",
-    [
-        0x282a36, 0x21222c, 0x343746, 0x44475a, 0x343746, 0xf8f8f2, 0xb4bbdc, 0xbd93f9, 0x21222c,
-        0xff79c6, 0x9d9bff, 0x2cc5d6, 0x50fa7b, 0xf1fa8c, 0xff7a7a, 0xff79c6,
-    ],
-);
-pub static GRUVBOX: Theme = console(
-    "gruvbox",
-    "Gruvbox",
-    [
-        0x282828, 0x282828, 0x32302f, 0x504945, 0x3c3836, 0xebdbb2, 0xbdae93, 0x8ec07c, 0x282828,
-        0xfabd2f, 0x83a5f0, 0x4fbfa8, 0xb8bb26, 0xfabd2f, 0xff6f5c, 0xe29bb0,
-    ],
-);
-
-/// A console palette, its sixteen tokens in the order `themes.js` lists them:
-/// bg, surface, surface-2, border, grid, text, text-dim, accent, on-accent,
-/// focus, raw, wire, good, warn, bad, model. The page behind the cards, the
-/// chart grid and the focus ring have nothing to color here.
-///
-/// A fixed foreground is only legible on the background it was chosen for, so
-/// every one of these paints its own.
-const fn console(id: &'static str, name: &'static str, tokens: [u32; 16]) -> Theme {
-    Theme {
-        id,
-        name,
-        surface: rgb(tokens[1]),
-        raised: rgb(tokens[2]),
-        border: rgb(tokens[3]),
-        text: rgb(tokens[5]),
-        dim: rgb(tokens[6]),
-        accent: rgb(tokens[7]),
-        on_accent: rgb(tokens[8]),
-        raw: rgb(tokens[10]),
-        wire: rgb(tokens[11]),
-        good: rgb(tokens[12]),
-        time: rgb(tokens[13]),
-        bad: rgb(tokens[14]),
-        model: rgb(tokens[15]),
-        select: Some(tint(tokens[7], tokens[1])),
-        select_raised: Some(tint(tokens[7], tokens[2])),
-    }
-}
-
-/// The colors of a Catppuccin flavor a theme is cast from, under the
-/// palette's own names and with its published values.
-struct Flavor {
-    base: u32,
-    surface0: u32,
-    overlay0: u32,
-    overlay2: u32,
-    subtext0: u32,
+/// A single accent family for the summary. Wire bars use the brighter UI accent,
+/// savings use a quieter shade, and models have the same ink as other values.
+/// Both selection grounds are chosen for contrast with every text color.
+struct Palette {
+    surface: u32,
+    raised: u32,
+    border: u32,
     text: u32,
-    mauve: u32,
-    blue: u32,
-    teal: u32,
-    green: u32,
-    yellow: u32,
-    red: u32,
-}
-
-/// A Catppuccin flavor cast the way its style guide casts it: text on base,
-/// labels in subtext 0, borders in overlay 0, surface 0 for what sits raised,
-/// mauve for the accent, and the terminal's hues for the data. A highlighted
-/// line is the guide's selection, overlay 2 at a quarter.
-const fn catppuccin(id: &'static str, name: &'static str, flavor: Flavor) -> Theme {
-    Theme {
-        id,
-        name,
-        surface: rgb(flavor.base),
-        raised: rgb(flavor.surface0),
-        border: rgb(flavor.overlay0),
-        text: rgb(flavor.text),
-        dim: rgb(flavor.subtext0),
-        accent: rgb(flavor.mauve),
-        on_accent: rgb(flavor.base),
-        raw: rgb(flavor.blue),
-        wire: rgb(flavor.teal),
-        good: rgb(flavor.green),
-        time: rgb(flavor.yellow),
-        bad: rgb(flavor.red),
-        model: rgb(flavor.mauve),
-        select: Some(tint(flavor.overlay2, flavor.base)),
-        select_raised: Some(tint(flavor.overlay2, flavor.surface0)),
-    }
+    dim: u32,
+    accent: u32,
+    good: u32,
+    raw: u32,
+    warn: u32,
+    bad: u32,
+    select: u32,
+    select_raised: u32,
+    events: EventColors,
 }
 
 const fn rgb(hex: u32) -> Color {
     Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// A quarter of `color` mixed into the ground a highlighted line sits on,
-/// channel by channel as `color-mix(in srgb, …)` mixes. The console's own
-/// selection takes an eighth of its accent, beside a pointer and a focus ring;
-/// here the tint is the only mark of where the cursor is.
-const fn tint(color: u32, ground: u32) -> Color {
-    Color::Rgb(
-        blend(color >> 16, ground >> 16),
-        blend(color >> 8, ground >> 8),
-        blend(color, ground),
-    )
+const fn palette(id: &'static str, name: &'static str, p: Palette) -> Theme {
+    Theme {
+        id,
+        name,
+        surface: rgb(p.surface),
+        raised: rgb(p.raised),
+        border: rgb(p.border),
+        text: rgb(p.text),
+        dim: rgb(p.dim),
+        accent: rgb(p.accent),
+        on_accent: rgb(p.surface),
+        raw: rgb(p.raw),
+        wire: rgb(p.accent),
+        good: rgb(p.good),
+        time: rgb(p.warn),
+        bad: rgb(p.bad),
+        model: rgb(p.text),
+        usage: UsageColors {
+            model: p.events.model,
+            input: p.events.duration,
+            read: p.events.saving,
+            write: p.events.ttfb,
+            output: p.events.rate,
+        },
+        events: p.events,
+        select: Some(rgb(p.select)),
+        select_raised: Some(rgb(p.select_raised)),
+    }
 }
 
-const fn blend(color: u32, ground: u32) -> u8 {
-    (((color & 0xff) + (ground & 0xff) * 3 + 2) / 4) as u8
+pub static TERMINAL_RGB: Theme = palette(
+    "terminal",
+    "Terminal",
+    Palette {
+        surface: 0x151a19,
+        raised: 0x202725,
+        border: 0x384540,
+        text: 0xdfe9e5,
+        dim: 0xa6b8b2,
+        accent: 0x9bd7bc,
+        good: 0x91cbb3,
+        raw: 0x5c7269,
+        warn: 0xf2bd81,
+        bad: 0xfb968f,
+        select: 0x2a4037,
+        select_raised: 0x30443d,
+        events: EventColors {
+            model: rgb(0xb4d4be),
+            raw: rgb(0xa1b5ae),
+            wire: rgb(0xe1ece8),
+            saving: rgb(0xa4cfb1),
+            duration: rgb(0xa8bfcf),
+            ttfb: rgb(0xe6c58e),
+            rate: rgb(0xc8bbdf),
+        },
+    },
+);
+
+pub static WALNUT: Theme = palette(
+    "walnut",
+    "Walnut",
+    Palette {
+        surface: 0x1d1916,
+        raised: 0x29231e,
+        border: 0x51463c,
+        text: 0xeee4d4,
+        dim: 0xb5a592,
+        accent: 0xf0c286,
+        good: 0xe5b677,
+        raw: 0x796954,
+        warn: 0xffa078,
+        bad: 0xff8689,
+        select: 0x403327,
+        select_raised: 0x46382a,
+        events: EventColors {
+            model: rgb(0xd4b8a5),
+            raw: rgb(0xa99f94),
+            wire: rgb(0xf0e6d6),
+            saving: rgb(0xb2c49d),
+            duration: rgb(0xb4bccb),
+            ttfb: rgb(0xe5b677),
+            rate: rgb(0xd6c0df),
+        },
+    },
+);
+
+pub static PORTWAY_DARK: Theme = palette(
+    "portway-dark",
+    "Portway Dark",
+    Palette {
+        surface: 0x10141b,
+        raised: 0x1a212d,
+        border: 0x354258,
+        text: 0xe0e6f2,
+        dim: 0xa0aec3,
+        accent: 0xa5c6ff,
+        good: 0x90b9f9,
+        raw: 0x5b6a85,
+        warn: 0xf2bd82,
+        bad: 0xff938d,
+        select: 0x253753,
+        select_raised: 0x2c3d59,
+        events: EventColors {
+            model: rgb(0xb4caf1),
+            raw: rgb(0x9daec5),
+            wire: rgb(0xe4eaf5),
+            saving: rgb(0x94c9b5),
+            duration: rgb(0xabbace),
+            ttfb: rgb(0xecb883),
+            rate: rgb(0xc3b3e6),
+        },
+    },
+);
+
+pub static CATPPUCCIN_MOCHA: Theme = palette(
+    "catppuccin-mocha",
+    "Catppuccin Mocha",
+    Palette {
+        surface: 0x1e1e2e,
+        raised: 0x2a293e,
+        border: 0x494862,
+        text: 0xe0def7,
+        dim: 0xb3b0cd,
+        accent: 0xd8bcff,
+        good: 0xc5a9ee,
+        raw: 0x706882,
+        warn: 0xf9d4a4,
+        bad: 0xf899b3,
+        select: 0x403554,
+        select_raised: 0x473b5a,
+        events: EventColors {
+            model: rgb(0xd6bfea),
+            raw: rgb(0xadaac3),
+            wire: rgb(0xe5e1f7),
+            saving: rgb(0xaed4b6),
+            duration: rgb(0xb1c3df),
+            ttfb: rgb(0xeac18f),
+            rate: rgb(0xe3b4d0),
+        },
+    },
+);
+
+pub static CATPPUCCIN_LATTE: Theme = palette(
+    "catppuccin-latte",
+    "Catppuccin Latte",
+    Palette {
+        surface: 0xf6f4fb,
+        raised: 0xece9f3,
+        border: 0xc5bfd7,
+        text: 0x39384f,
+        dim: 0x59546e,
+        accent: 0x4f2d7a,
+        good: 0x5e3e8c,
+        raw: 0x9087a5,
+        warn: 0x803f0c,
+        bad: 0x9a253f,
+        select: 0xdfd5ef,
+        select_raised: 0xd9cfe9,
+        events: EventColors {
+            model: rgb(0x66457e),
+            raw: rgb(0x5c566e),
+            wire: rgb(0x35354d),
+            saving: rgb(0x36644e),
+            duration: rgb(0x435b79),
+            ttfb: rgb(0x783e10),
+            rate: rgb(0x7b3d69),
+        },
+    },
+);
+
+pub static TOKYO_NIGHT: Theme = palette(
+    "tokyo-night",
+    "Tokyo Night",
+    Palette {
+        surface: 0x161828,
+        raised: 0x20253a,
+        border: 0x394165,
+        text: 0xd5defa,
+        dim: 0xa3aed0,
+        accent: 0x98d7fa,
+        good: 0x8cc9ee,
+        raw: 0x566e92,
+        warn: 0xffc48e,
+        bad: 0xff97a4,
+        select: 0x263b58,
+        select_raised: 0x2a425c,
+        events: EventColors {
+            model: rgb(0xa6c4ee),
+            raw: rgb(0xa5afca),
+            wire: rgb(0xdfe7ff),
+            saving: rgb(0x92cbb7),
+            duration: rgb(0xb1bedf),
+            ttfb: rgb(0xe8ba85),
+            rate: rgb(0xc9b3ef),
+        },
+    },
+);
+
+pub static NORD: Theme = palette(
+    "nord",
+    "Nord",
+    Palette {
+        surface: 0x252e3a,
+        raised: 0x303b49,
+        border: 0x4d5d70,
+        text: 0xe8eff5,
+        dim: 0xbbc8d4,
+        accent: 0xb3e4ea,
+        good: 0xa4dce2,
+        raw: 0x637b8a,
+        warn: 0xf2ca91,
+        bad: 0xffa79f,
+        select: 0x344554,
+        select_raised: 0x3b4d60,
+        events: EventColors {
+            model: rgb(0xb2d5db),
+            raw: rgb(0xa8bac9),
+            wire: rgb(0xeff4f9),
+            saving: rgb(0xafcfa0),
+            duration: rgb(0xb5c2da),
+            ttfb: rgb(0xedc594),
+            rate: rgb(0xd0bad5),
+        },
+    },
+);
+
+pub static DRACULA: Theme = palette(
+    "dracula",
+    "Dracula",
+    Palette {
+        surface: 0x211f2d,
+        raised: 0x2c293b,
+        border: 0x4c455f,
+        text: 0xefe8f7,
+        dim: 0xc0b4ce,
+        accent: 0xf7bad8,
+        good: 0xe6a8cc,
+        raw: 0x80677f,
+        warn: 0xf7cd91,
+        bad: 0xff9699,
+        select: 0x49334b,
+        select_raised: 0x50394f,
+        events: EventColors {
+            model: rgb(0xe4b5ca),
+            raw: rgb(0xb5abc0),
+            wire: rgb(0xf5edf8),
+            saving: rgb(0xa3cfb8),
+            duration: rgb(0xafc5db),
+            ttfb: rgb(0xeec58c),
+            rate: rgb(0xccb8ea),
+        },
+    },
+);
+
+pub static GRUVBOX: Theme = palette(
+    "gruvbox",
+    "Gruvbox",
+    Palette {
+        surface: 0x24231e,
+        raised: 0x2e2d25,
+        border: 0x504d3c,
+        text: 0xece2c8,
+        dim: 0xc1b7a0,
+        accent: 0xd3d79e,
+        good: 0xc0ca8f,
+        raw: 0x75765b,
+        warn: 0xf5b779,
+        bad: 0xff998b,
+        select: 0x40422c,
+        select_raised: 0x44452e,
+        events: EventColors {
+            model: rgb(0xe0c4a5),
+            raw: rgb(0xb3ab95),
+            wire: rgb(0xf2e7ca),
+            saving: rgb(0xb8ce99),
+            duration: rgb(0xa9bfc1),
+            ttfb: rgb(0xecc081),
+            rate: rgb(0xd9b5cd),
+        },
+    },
+);
+
+fn truecolor(colorterm: Option<&str>) -> bool {
+    colorterm.is_some_and(|value| {
+        value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit")
+    })
 }
 
-/// The theme called `id`, if there is one.
+/// The terminal selection follows the current session, even if saved on a
+/// different machine. Explicit named palettes always request RGB.
+fn themes_for(colorterm: Option<&str>) -> [&'static Theme; THEMES.len()] {
+    let mut themes = THEMES;
+    if !truecolor(colorterm) {
+        themes[0] = &TERMINAL;
+    }
+    themes
+}
+
+pub(super) fn available() -> [&'static Theme; THEMES.len()] {
+    themes_for(std::env::var("COLORTERM").ok().as_deref())
+}
+
 pub fn find(id: &str) -> Option<&'static Theme> {
-    THEMES.iter().copied().find(|theme| theme.id == id)
+    available().into_iter().find(|theme| theme.id == id)
 }
 
-/// What a dashboard with no theme saved starts in: Catppuccin Mocha where the
-/// terminal says it draws 24-bit color (`COLORTERM`), and the terminal's own
-/// colors anywhere else, where a fixed palette would come out as whatever the
-/// terminal made of it.
+/// What a dashboard with no theme saved starts in.
 pub fn fallback(colorterm: Option<&str>) -> &'static Theme {
-    match colorterm {
-        Some(value)
-            if value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit") =>
-        {
-            &CATPPUCCIN_MOCHA
-        }
-        _ => &TERMINAL,
+    if truecolor(colorterm) {
+        &CATPPUCCIN_MOCHA
+    } else {
+        &TERMINAL
     }
 }
 
@@ -304,59 +489,22 @@ impl Theme {
 mod tests {
     use super::*;
 
-    /// The console's rows out of `themes.js`: each `theme("id", "Name", …)`
-    /// line, its id and name and the sixteen hex values after them.
-    fn console_rows(source: &str) -> Vec<(String, String, [u32; 16])> {
-        source
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("theme(\""))
-            .map(|line| {
-                let quoted: Vec<&str> = line.split('"').collect();
-                let hex: Vec<u32> = quoted
-                    .iter()
-                    .filter_map(|part| part.strip_prefix('#'))
-                    .map(|hex| u32::from_str_radix(hex, 16).unwrap())
-                    .collect();
-                (
-                    quoted[0].to_string(),
-                    quoted[2].to_string(),
-                    hex[..16].try_into().unwrap(),
-                )
-            })
-            .collect()
-    }
-
-    /// Catppuccin is drawn from its own palette, but under the console's ids
-    /// and names; every other painted theme is the console's to the token.
     #[test]
-    fn the_painted_themes_are_the_consoles() {
+    fn shared_themes_keep_the_console_ids_and_names() {
         let source = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/webui/static/js/themes.js"
         ))
         .unwrap();
-        // The order `console` reads the tokens in.
-        assert!(source.contains(
-            r#""bg", "surface", "surface-2", "border", "grid", "text", "text-dim",
-  "accent", "on-accent", "focus", "raw", "wire", "good", "warn", "bad", "model","#
-        ));
-        let rows = console_rows(&source);
-        assert!(rows.len() >= 15, "{rows:?}");
-        for theme in &THEMES[1..] {
-            let (_, name, tokens) = rows
-                .iter()
-                .find(|(id, _, _)| id == theme.id)
-                .unwrap_or_else(|| panic!("{} is not a console theme", theme.id));
-            assert_eq!(theme.name, name);
-            if !theme.id.starts_with("catppuccin-") {
-                assert_eq!(**theme, console(theme.id, theme.name, *tokens));
-            }
+        for theme in &THEMES[2..] {
+            let entry = format!("theme(\"{}\", \"{}\",", theme.id, theme.name);
+            assert!(source.contains(&entry), "{}", theme.id);
         }
     }
 
     #[test]
     fn every_theme_has_its_own_id_and_the_terminals_comes_first() {
-        assert_eq!(THEMES[0], &TERMINAL);
+        assert_eq!(THEMES[0], &TERMINAL_RGB);
         for (at, theme) in THEMES.iter().enumerate() {
             assert!(
                 THEMES[..at].iter().all(|other| other.id != theme.id),
@@ -369,7 +517,7 @@ mod tests {
     #[test]
     fn a_theme_is_found_by_its_id() {
         assert_eq!(find("nord"), Some(&NORD));
-        assert_eq!(find("terminal"), Some(&TERMINAL));
+        assert_eq!(find("terminal"), Some(available()[0]));
         assert_eq!(find("Nord"), None);
         assert_eq!(find("solarized-dark"), None, "a console theme left out");
     }
@@ -377,31 +525,63 @@ mod tests {
     #[test]
     fn only_a_terminal_that_says_it_draws_24_bit_color_starts_in_one() {
         for said in ["truecolor", "24bit", "TrueColor"] {
+            assert_eq!(themes_for(Some(said))[0], &TERMINAL_RGB);
             assert_eq!(fallback(Some(said)), &CATPPUCCIN_MOCHA, "{said}");
         }
         for said in [None, Some(""), Some("256color"), Some("yes")] {
+            assert_eq!(themes_for(said)[0], &TERMINAL);
             assert_eq!(fallback(said), &TERMINAL, "{said:?}");
         }
     }
 
-    #[test]
-    fn a_highlighted_line_mixes_a_quarter_of_a_color_into_its_ground() {
-        // Portway Dark's accent 0x78a9ff into its surface 0x15181e:
-        // (0x78 + 3 * 0x15) / 4 = 46.25, and so on per channel.
-        assert_eq!(PORTWAY_DARK.select, Some(Color::Rgb(46, 60, 86)));
-        // Mocha's overlay 2, 0x9399b2, into base 0x1e1e2e and surface 0 0x313244.
-        assert_eq!(CATPPUCCIN_MOCHA.select, Some(Color::Rgb(59, 61, 79)));
-        assert_eq!(CATPPUCCIN_MOCHA.select_raised, Some(Color::Rgb(74, 76, 96)));
-        assert_eq!(TERMINAL.cursor(), TERMINAL.raised_cursor());
+    fn luminance(color: Color) -> f64 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("expected truecolor, got {color:?}");
+        };
+        let linear = |byte: u8| {
+            let c = f64::from(byte) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
 
-    /// Mocha is the published palette, not the console's tuned copy of it.
     #[test]
-    fn catppuccin_keeps_its_own_colors() {
-        assert_eq!(CATPPUCCIN_MOCHA.surface, Color::Rgb(0x1e, 0x1e, 0x2e));
-        assert_eq!(CATPPUCCIN_MOCHA.raw, Color::Rgb(0x89, 0xb4, 0xfa));
-        assert_eq!(CATPPUCCIN_MOCHA.wire, Color::Rgb(0x94, 0xe2, 0xd5));
-        assert_eq!(CATPPUCCIN_LATTE.surface, Color::Rgb(0xef, 0xf1, 0xf5));
-        assert_eq!(CATPPUCCIN_LATTE.accent, Color::Rgb(0x88, 0x39, 0xef));
+    fn text_and_stacked_bars_keep_their_contrast() {
+        for t in THEMES {
+            let check = |a, b, minimum| {
+                let (x, y) = (luminance(a), luminance(b));
+                let contrast = (x.max(y) + 0.05) / (x.min(y) + 0.05);
+                assert!(contrast >= minimum, "{} {a} on {b}: {contrast:.2}", t.id);
+            };
+            for bg in [
+                t.surface,
+                t.raised,
+                t.select.unwrap(),
+                t.select_raised.unwrap(),
+            ] {
+                for fg in [t.text, t.dim, t.accent, t.good, t.time, t.bad] {
+                    check(fg, bg, 4.5);
+                }
+            }
+            check(t.on_accent, t.accent, 4.5);
+            let e = &t.events;
+            for fg in [e.model, e.raw, e.wire, e.saving, e.duration, e.ttfb, e.rate] {
+                check(fg, t.surface, 4.5);
+                check(fg, t.select.unwrap(), 4.5);
+            }
+            let u = &t.usage;
+            for fg in [u.model, u.input, u.read, u.write, u.output] {
+                check(fg, t.surface, 4.5);
+                check(fg, t.raised, 4.5);
+            }
+            check(t.raw, t.surface, 3.0);
+            check(t.wire, t.surface, 3.0);
+            check(t.wire, t.raw, 3.0);
+        }
+        assert_eq!(TERMINAL.cursor(), TERMINAL.raised_cursor());
     }
 }

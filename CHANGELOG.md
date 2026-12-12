@@ -7,6 +7,29 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Add the Walnut TUI theme with ivory text and amber highlights. Press `T`
+  to compare a sample transfer across all nine themes.
+
+### Changed
+
+- Retune the eight existing TUI themes for 24-bit color.
+  The `terminal` theme falls back to ANSI when truecolor is unavailable.
+- Distinguish event measurements by color and add space between groups
+  when the terminal is wide enough.
+- Match each token count to its cost by color in TUI usage and the cost
+  breakdown. Highlight the total row and dim zero charges and missing prices.
+- Hide the `written` token count by default in TUI usage. Press `w` to
+  toggle it for the session. Cache write costs still count toward totals.
+- Show event model names in bold and keep fallback upstream names dim.
+  When the status column is hidden, highlight errors on the timestamp.
+
+### Fixed
+
+- Widen the upstream table's byte columns for large totals so five-digit
+  megabyte values keep their leading digit.
+
 ## [0.7.1] - 2026-12-12
 
 ### Added

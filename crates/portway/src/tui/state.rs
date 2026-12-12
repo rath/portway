@@ -320,6 +320,8 @@ pub struct State {
     pub usage_scroll_max: Cell<usize>,
     pub usage_page_height: Cell<usize>,
     pub usage_range: spend::Range,
+    /// Show the cache-write token count for this session, toggled with `w`.
+    pub usage_written: bool,
     /// The rates popup, over the usage screen: what each upstream charges per
     /// million tokens, which is the one thing a per-row column has no room
     /// for beside the money it produced.
@@ -411,6 +413,7 @@ impl State {
             usage_scroll_max: Cell::new(0),
             usage_page_height: Cell::new(1),
             usage_range: spend::Range::Today,
+            usage_written: false,
             usage_rates: false,
             costs_scroll: Cell::new(0),
             costs_scroll_max: Cell::new(0),

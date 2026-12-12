@@ -616,7 +616,7 @@ fn key_press_action(key: KeyEvent, state: &mut State, settings: &Settings) -> Ac
             .themes_at
             .saturating_add_signed(step)
             .min(THEMES.len() - 1);
-        state.theme = THEMES[state.themes_at];
+        state.theme = theme::available()[state.themes_at];
         return Action::Changed;
     }
 
@@ -663,6 +663,7 @@ fn key_press_action(key: KeyEvent, state: &mut State, settings: &Settings) -> Ac
             KeyCode::Char('u') | KeyCode::Esc | KeyCode::Char('q') => state.close_usage(),
             KeyCode::Left | KeyCode::Char('h') => state.step_usage_range(-1),
             KeyCode::Right | KeyCode::Char('l') => state.step_usage_range(1),
+            KeyCode::Char('w') => state.usage_written = !state.usage_written,
             KeyCode::Char('p') if state.usage.is_some() => {
                 state.usage_rates = true;
                 state.costs_scroll.set(0);
@@ -1151,9 +1152,11 @@ mod tests {
 
         key(KeyCode::Char('p'), &mut state);
         assert!(state.usage_rates);
-        // An arrow does not move the window underneath it.
+        // The popup keeps both the range and the columns underneath it in place.
         key(KeyCode::Right, &mut state);
+        key(KeyCode::Char('w'), &mut state);
         assert_eq!(state.usage_range, spend::Range::Today);
+        assert!(!state.usage_written);
 
         key(KeyCode::Char('p'), &mut state);
         assert!(!state.usage_rates);
@@ -1280,19 +1283,19 @@ mod tests {
         for _ in 0..20 {
             key_press(press(KeyCode::Up), &mut state, &settings);
         }
-        assert_eq!(state.theme, &theme::TERMINAL, "it stops at the top");
+        assert_eq!(state.theme, theme::available()[0], "it stops at the top");
         key_press(press(KeyCode::Char('j')), &mut state, &settings);
         assert!(!key_press(press(KeyCode::Enter), &mut state, &settings));
         assert!(!state.themes);
-        assert_eq!(state.theme, &theme::PORTWAY_DARK);
+        assert_eq!(state.theme, &theme::WALNUT);
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "columns=time,model\nlater=kept\ntheme=portway-dark\n"
+            "columns=time,model\nlater=kept\ntheme=walnut\n"
         );
 
         // The next run starts in it, and a flag overrides it for one run
         // without writing it down, even when something else is.
-        assert_eq!(Settings::load(&dir, None, None).theme, &theme::PORTWAY_DARK);
+        assert_eq!(Settings::load(&dir, None, None).theme, &theme::WALNUT);
         let asked = Settings::load(&dir, Some(&[Column::Time]), Some(&theme::GRUVBOX));
         assert_eq!(asked.theme, &theme::GRUVBOX);
         state.columns = asked.columns;
@@ -1301,7 +1304,7 @@ mod tests {
         }
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "later=kept\ntheme=portway-dark\ncolumns=time,status\n"
+            "later=kept\ntheme=walnut\ncolumns=time,status\n"
         );
 
         // A theme the file names but this build does not have falls back.

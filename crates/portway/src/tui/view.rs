@@ -20,7 +20,7 @@ use crate::tui::chart::TwoToneBars;
 use crate::tui::state::{
     COLUMNS, Column, Columns, Entry, EventWidths, State, USAGE_REFRESH, mean, percentile,
 };
-use crate::tui::theme::{THEMES, Theme};
+use crate::tui::theme::{self, Theme};
 
 const HUD_HEIGHT: u16 = 5;
 const FOOTER_HEIGHT: u16 = 1;
@@ -171,6 +171,13 @@ pub fn draw(frame: &mut Frame, state: &State, header: &Header) {
         return;
     };
 
+    frame.buffer_mut().set_style(
+        Rect {
+            height: 1,
+            ..panes.hud
+        },
+        Style::new().bg(t.raised),
+    );
     frame.render_widget(hud(state, header), panes.hud);
     if let Some(area) = panes.models {
         frame.render_widget(models_table(state, area.width), area);
@@ -197,7 +204,7 @@ pub fn draw(frame: &mut Frame, state: &State, header: &Header) {
     } else if state.picker {
         popup(t, frame, area, "columns", column_lines(state, area.height));
     } else if state.themes {
-        popup(t, frame, area, "theme", theme_lines(state));
+        popup(t, frame, area, "theme", theme_lines(state, area.height));
     } else if state.detail
         && let Some(record) = state.selected()
     {
@@ -246,8 +253,8 @@ fn flight_phase(t: &Theme, flight: &FlightView) -> (&'static str, Color) {
         return ("stalled", t.bad);
     }
     match flight.phase {
-        Phase::Upload => ("upload", t.wire),
-        Phase::Prefill => ("prefill", t.time),
+        Phase::Upload => ("upload", t.text),
+        Phase::Prefill => ("prefill", t.text),
         Phase::Stream => ("stream", t.good),
     }
 }
@@ -620,13 +627,15 @@ fn uptime(seconds: u64) -> String {
 /// It truncates exactly as the stderr log line's does, so the same request
 /// never reads `-99%` in the log and `-100%` here.
 fn ratio(raw: u64, wire: u64) -> String {
-    if raw == 0 || wire == 0 {
-        return "-".to_string();
-    }
-    format!(
-        "-{}%",
-        u128::from(raw.saturating_sub(wire)) * 100 / u128::from(raw)
-    )
+    format_ratio(saved_percent(raw, wire))
+}
+
+fn saved_percent(raw: u64, wire: u64) -> Option<u128> {
+    (raw > 0 && wire > 0).then(|| u128::from(raw.saturating_sub(wire)) * 100 / u128::from(raw))
+}
+
+fn format_ratio(percent: Option<u128>) -> String {
+    percent.map_or_else(|| "-".to_string(), |n| format!("-{n}%"))
 }
 
 /// Older consoles report raw and wire bytes only. Even then, zero wire
@@ -665,9 +674,9 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
     let totals = &state.totals;
 
     let mut title = vec![
-        Span::styled(" portway ", t.chosen()),
+        Span::styled(" portway ", t.title()),
         Span::raw("  "),
-        Span::styled(header.listen.clone(), Style::default().fg(t.accent)),
+        Span::raw(header.listen.clone()),
         Span::raw("  "),
     ];
     let up = state
@@ -688,7 +697,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
                 .unwrap_or_else(|| state.started.elapsed())
                 .as_secs()
         });
-    title.extend(stat(t, "up", uptime(up), t.time));
+    title.extend(stat(t, "up", uptime(up), t.text));
     // A window cannot see the compressor this process never asked for; the
     // slot says what it is instead: how wide the window it reads is.
     if let Some(remote) = &state.remote {
@@ -698,11 +707,11 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
             remote.message.clone(),
             if remote.connected { t.good } else { t.time },
         ));
-        title.extend(stat(t, "coding", remote.coding.clone(), t.good));
+        title.extend(stat(t, "coding", remote.coding.clone(), t.text));
     } else {
         match header.watching {
-            Some(span) => title.extend(stat(t, "watching", logfmt::span(span), t.good)),
-            None => title.extend(stat(t, "coding", header.coding.clone(), t.good)),
+            Some(span) => title.extend(stat(t, "watching", logfmt::span(span), t.text)),
+            None => title.extend(stat(t, "coding", header.coding.clone(), t.text)),
         }
     }
     title.extend(stat(t, "upstreams", state.models.len().to_string(), t.text));
@@ -715,10 +724,16 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
     } else {
         "-".to_string()
     };
-    let mut requests = vec![Span::styled(" REQUESTS ", Style::default().fg(t.dim))];
+    let heading = Style::new().fg(t.text).add_modifier(Modifier::BOLD);
+    let mut requests = vec![Span::styled(" REQUESTS ", heading)];
     requests.extend(stat(t, "total", totals.requests.to_string(), t.text));
     if state.flights_available {
-        requests.extend(stat(t, "live", totals.in_flight.to_string(), t.good));
+        requests.extend(stat(
+            t,
+            "live",
+            totals.in_flight.to_string(),
+            if totals.in_flight > 0 { t.good } else { t.dim },
+        ));
         // The one thing about the flights that cannot wait for `f`: something
         // stopped moving. It goes between the count and the gap after it.
         if let Some((alarm, shade)) = flight_alarm(t, &state.flights) {
@@ -733,7 +748,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
             Style::default().fg(t.time),
         ));
     }
-    requests.extend(stat(t, "2xx", state.ok.to_string(), t.good));
+    requests.extend(stat(t, "2xx", state.ok.to_string(), t.text));
     requests.extend(stat(
         t,
         "4xx",
@@ -766,11 +781,11 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
             t.dim
         },
     ));
-    requests.extend(stat(t, "reuse", reuse, t.good));
+    requests.extend(stat(t, "reuse", reuse, t.text));
 
-    let mut upload = vec![Span::styled(" UPLOAD   ", Style::default().fg(t.dim))];
-    upload.extend(stat(t, "raw", human(totals.body_bytes), t.raw));
-    upload.extend(stat(t, "wire", human(totals.wire_bytes), t.wire));
+    let mut upload = vec![Span::styled(" UPLOAD   ", heading)];
+    upload.extend(stat(t, "raw", human(totals.body_bytes), t.text));
+    upload.extend(stat(t, "wire", human(totals.wire_bytes), t.text));
     upload.extend(stat(
         t,
         "saved",
@@ -798,8 +813,8 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
         },
     ));
 
-    let mut download = vec![Span::styled(" DOWNLOAD ", Style::default().fg(t.dim))];
-    download.extend(stat(t, "wire", human(totals.down_wire_bytes), t.wire));
+    let mut download = vec![Span::styled(" DOWNLOAD ", heading)];
+    download.extend(stat(t, "wire", human(totals.down_wire_bytes), t.text));
     download.extend(stat(
         t,
         "decoded",
@@ -808,7 +823,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
             human(totals.down_bytes),
             ratio(totals.down_bytes, totals.down_wire_bytes)
         ),
-        t.raw,
+        t.text,
     ));
     // The hop's own saving, next to the upstream leg's: the same shape the
     // upload row uses, and the decoded size it came out of is the stat beside
@@ -836,7 +851,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
         .map(human_time)
         .unwrap_or_else(|| "-".to_string())
     };
-    let mut latency = vec![Span::styled(" LATENCY  ", Style::default().fg(t.dim))];
+    let mut latency = vec![Span::styled(" LATENCY  ", heading)];
     latency.extend(stat(
         t,
         "ttfb p50/p95",
@@ -853,7 +868,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
                 state.remote.as_ref().and_then(|r| r.latency.ttfb.p95)
             )
         ),
-        t.time,
+        t.text,
     ));
     latency.extend(stat(
         t,
@@ -871,7 +886,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
                 state.remote.as_ref().and_then(|r| r.latency.upload.p95)
             )
         ),
-        t.time,
+        t.text,
     ));
     latency.extend(stat(
         t,
@@ -882,7 +897,7 @@ fn hud<'a>(state: &State, header: &'a Header) -> Paragraph<'a> {
         })
         .map(human_time)
         .unwrap_or_else(|| "-".to_string()),
-        t.time,
+        t.text,
     ));
 
     Paragraph::new(vec![
@@ -900,7 +915,7 @@ fn coding_span(t: &Theme, coding: Coding, dict: bool) -> Span<'static> {
     let color = if coding == Coding::None {
         t.dim
     } else {
-        t.good
+        t.text
     };
     Span::styled(
         board::coding_label(coding, dict),
@@ -940,14 +955,26 @@ fn models_table(state: &State, width: u16) -> Table<'_> {
 
     let models = state.recent_models();
     let title = format!("recent upstreams · {}/{}", models.len(), state.models.len());
+    // A right-aligned cell clips the most significant digits first. Size the
+    // columns from the largest total, including uploads over 9999.9MB.
+    let largest = models
+        .iter()
+        .map(|row| {
+            let upload = row.view.body_bytes.max(row.view.wire_bytes);
+            if roomy {
+                upload.max(row.view.down_bytes)
+            } else {
+                upload
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let size = (human(largest).len() as u16).max(8);
     let rows = models.into_iter().map(|row| {
         let view = &row.view;
         let errors = view.upstream_errors;
         let mut cells = vec![
-            Cell::from(Span::styled(
-                display(&state.aliases, &row.name).to_owned(),
-                Style::default().fg(t.model),
-            )),
+            Cell::from(display(&state.aliases, &row.name).to_owned()),
             Cell::from(coding_span(t, view.coding, view.dict)),
             Cell::from(view.requests.to_string()),
             Cell::from(Span::styled(
@@ -962,14 +989,8 @@ fn models_table(state: &State, width: u16) -> Table<'_> {
                     t.dim
                 }),
             )),
-            number(Span::styled(
-                human(view.body_bytes),
-                Style::default().fg(t.raw),
-            )),
-            number(Span::styled(
-                human(view.wire_bytes),
-                Style::default().fg(t.wire),
-            )),
+            number(human(view.body_bytes)),
+            number(human(view.wire_bytes)),
             // The saving with the ratio it came out of, as the HUD's upload
             // row prints it: `879KB (-96%)`.
             number(Span::styled(
@@ -979,10 +1000,7 @@ fn models_table(state: &State, width: u16) -> Table<'_> {
         ];
         if roomy {
             cells.extend([
-                number(Span::styled(
-                    human(view.down_bytes),
-                    Style::default().fg(t.raw),
-                )),
+                number(human(view.down_bytes)),
                 number(Span::styled(
                     human(view.down_saved_bytes().max(0) as u64),
                     Style::default().fg(t.good),
@@ -1012,32 +1030,18 @@ fn models_table(state: &State, width: u16) -> Table<'_> {
         Row::new(cells)
     });
 
-    let mut widths = vec![
-        if width < 79 {
-            Constraint::Min(10)
-        } else {
-            Constraint::Length(20)
-        },
-        Constraint::Length(8),
-        Constraint::Length(6),
-        Constraint::Length(4),
-        Constraint::Length(8),
-        Constraint::Length(8),
-        Constraint::Length(15),
-    ];
+    // The saving includes a seven-cell suffix, e.g. " (-96%)".
+    let mut widths = vec![20, 8, 6, 4, size, size, size + 7];
     if roomy {
-        widths.extend([
-            Constraint::Length(8),
-            Constraint::Length(8),
-            Constraint::Length(5),
-            Constraint::Length(4),
-            Constraint::Length(5),
-        ]);
+        widths.extend([size, size, 5, 4, 5]);
     }
     if show_status {
-        widths.push(Constraint::Length(30));
+        widths.push(30);
     }
-    Table::new(rows, widths)
+    // Leave the upstream name the room after borders, padding and gaps.
+    let fixed = widths[1..].iter().sum::<u16>() + 4 + widths.len() as u16 - 1;
+    widths[0] = width.saturating_sub(fixed).clamp(10, 20);
+    Table::new(rows, widths.into_iter().map(Constraint::Length))
         .header(header)
         .column_spacing(1)
         .block(
@@ -1143,15 +1147,7 @@ fn usage_screen(frame: &mut Frame, state: &State, area: Rect) {
             }
         } else {
             frame.render_widget(
-                usage_table_slice(
-                    t,
-                    table,
-                    area.width,
-                    viewport.width,
-                    &state.aliases,
-                    offset,
-                    vis_end,
-                ),
+                usage_table_slice(state, table, area.width, viewport.width, offset, vis_end),
                 table_area,
             );
         }
@@ -1257,61 +1253,67 @@ fn label_width(table: &spend::Table, most: u16, aliases: &ModelAliases) -> u16 {
     (longest as u16).clamp(USAGE_LABEL, most.max(USAGE_LABEL))
 }
 
+#[derive(Clone, Copy)]
+struct UsageColumns {
+    written: bool,
+    hit: bool,
+    costs: bool,
+}
+
 /// `room` is the width the table is drawn in; the numbers keep their columns
 /// and the label takes what they leave, up to what it needs. Only rows in
 /// `start..end` (where `0` is the header and `rows.len() + 1` is the total)
 /// are materialized so scrolling stays O(viewport).
 fn usage_table_slice(
-    t: &Theme,
+    state: &State,
     table: &spend::Table,
     width: u16,
     room: u16,
-    aliases: &ModelAliases,
     start: usize,
     end: usize,
 ) -> Table<'static> {
-    let roomy = width >= USAGE_ROOMY;
-    let show_hit = width >= 85;
-    let mut names = vec!["model", "reqs", "prompt", "cached", "written"];
-    if show_hit {
-        names.push("hit");
+    let t = state.theme;
+    let aliases = &state.aliases;
+    let columns = UsageColumns {
+        written: state.usage_written,
+        // At 78–84 columns the cache hit rate fits in the space freed by writes.
+        hit: !state.usage_written || width >= 85,
+        costs: width >= USAGE_ROOMY,
+    };
+    let mut numbers = vec![("reqs", 5), ("prompt", 9), ("cached", 9)];
+    if columns.written {
+        numbers.push(("written", 7));
     }
-    names.push("output");
-    if roomy {
-        names.extend(["in$", "read$", "write$", "out$"]);
+    if columns.hit {
+        numbers.push(("hit", 6));
     }
-    names.push("total$");
+    numbers.push(("output", 9));
+    if columns.costs {
+        numbers.extend([("in$", 9), ("read$", 9), ("write$", 9), ("out$", 9)]);
+    }
+    numbers.push(("total$", 9));
     // Every heading but the first sits over a right-aligned column, so it is
     // drawn the same way: a heading that hangs off the left edge of its column
     // reads as belonging to the one before it.
     let mut header = vec![Cell::from("model")];
-    header.extend(names[1..].iter().map(|name| number(*name)));
+    header.extend(numbers.iter().map(|&(name, _)| number(name)));
 
     let row_start = start.saturating_sub(1);
     let row_end = end.saturating_sub(1);
     let mut rows: Vec<Row> = Vec::with_capacity(row_end.saturating_sub(row_start));
     for idx in row_start..row_end {
         if let Some(model) = table.rows.get(idx) {
-            rows.push(usage_row(t, model, roomy, show_hit, false, aliases));
+            rows.push(usage_row(t, model, columns, false, aliases));
         } else if idx == table.rows.len() {
-            rows.push(usage_row(t, &table.total, roomy, show_hit, true, aliases));
+            rows.push(usage_row(t, &table.total, columns, true, aliases));
         }
     }
 
-    let mut numbers: Vec<u16> = vec![5, 9, 9, 7];
-    if show_hit {
-        numbers.push(6);
-    }
-    numbers.push(9);
-    if roomy {
-        numbers.extend([9, 9, 9, 9]);
-    }
-    numbers.push(9);
     // One space between every pair of columns, the label's included.
-    let taken: u16 = numbers.iter().sum::<u16>() + numbers.len() as u16;
+    let taken: u16 = numbers.iter().map(|&(_, width)| width + 1).sum();
     let label = label_width(table, room.saturating_sub(taken), aliases);
     let widths = std::iter::once(label)
-        .chain(numbers)
+        .chain(numbers.into_iter().map(|(_, width)| width))
         .map(Constraint::Length)
         .collect::<Vec<_>>();
     let widget = Table::new(rows, widths).column_spacing(1);
@@ -1338,7 +1340,7 @@ fn usage_ranges(state: &State) -> Line<'static> {
         }
     }
     spans.push(Span::styled(
-        "   ←→ window · p costs",
+        "   ←→ window · p costs · w writes",
         Style::default().fg(t.dim),
     ));
     Line::from(spans)
@@ -1375,28 +1377,23 @@ fn cost_lines(
         } else {
             spend::label(display(aliases, &row.model), row.tier.as_deref())
         };
-        let money = |part: fn(spend::Charge) -> f64| {
-            row.charge
-                .map(|c| dollars(part(c)))
-                .unwrap_or_else(|| "-".into())
+        let mut spans = vec![Span::styled(
+            format!(" {}", pad_right(&label, width)),
+            usage_label_style(t, total),
+        )];
+        let padded = |span: Span<'static>, width: usize| {
+            Span::styled(format!("{:>width$}", span.content), span.style)
         };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(" {}", pad_right(&label, width)),
-                Style::default().fg(if total { t.good } else { t.model }),
-            ),
-            Span::styled(
-                format!(
-                    "{:>9}{:>9}{:>9}{:>9}{:>10}",
-                    money(|c| c.input),
-                    money(|c| c.cache_read),
-                    money(|c| c.cache_write),
-                    money(|c| c.output),
-                    money(|c| c.total())
-                ),
-                Style::default().fg(if row.charge.is_some() { t.good } else { t.dim }),
-            ),
-        ]));
+        spans.extend(charge_parts(t, row.charge).map(|part| padded(part, 9)));
+        spans.push(padded(usage_total(t, row.cost(), "-"), 10));
+        let mut line = Line::from(spans);
+        lines.push(if total {
+            // Extend the background to the popup's right edge.
+            line.push_span(" ".repeat(usize::from(room).saturating_sub(line.width())));
+            line.style(Style::new().bg(t.surface).add_modifier(Modifier::BOLD))
+        } else {
+            line
+        });
         let c = row.charge.unwrap_or_default();
         // The total's money covers the priced rows alone, so its lifetime
         // lines count only their tokens: a count beside a sum it is not in
@@ -1443,17 +1440,53 @@ fn cost_lines(
     lines
 }
 
+fn usage_label_style(t: &Theme, total: bool) -> Style {
+    Style::new()
+        .fg(if total { t.good } else { t.usage.model })
+        .add_modifier(Modifier::BOLD)
+}
+
+/// The wide table and the costs popup use the same order and colors.
+fn charge_parts(t: &Theme, charge: Option<spend::Charge>) -> [Span<'static>; 4] {
+    let part = |amount: Option<f64>, color| match amount {
+        Some(value) if value.is_finite() => {
+            Span::styled(dollars(value), if value == 0.0 { t.dim } else { color })
+        }
+        _ => Span::styled("-", t.dim),
+    };
+    [
+        part(charge.map(|c| c.input), t.usage.input),
+        part(charge.map(|c| c.cache_read), t.usage.read),
+        part(charge.map(|c| c.cache_write), t.usage.write),
+        part(charge.map(|c| c.output), t.usage.output),
+    ]
+}
+
+fn usage_total(t: &Theme, cost: Option<f64>, missing: &'static str) -> Span<'static> {
+    match cost {
+        Some(value) => Span::styled(
+            dollars(value),
+            Style::new().fg(t.good).add_modifier(Modifier::BOLD),
+        ),
+        None => Span::styled(missing, t.dim),
+    }
+}
+
 /// One line of the usage table. `total` is the same row with the day's pooled
 /// counts in it, drawn bold — the columns are identical on purpose.
 fn usage_row(
     t: &Theme,
     model: &spend::Row,
-    roomy: bool,
-    show_hit: bool,
+    columns: UsageColumns,
     total: bool,
     aliases: &ModelAliases,
 ) -> Row<'static> {
-    let charge = model.charge;
+    let tokens = |count: u64, color| {
+        number(Span::styled(
+            human_count(count),
+            if count == 0 { t.dim } else { color },
+        ))
+    };
     let mut cells = vec![
         Cell::from(Span::styled(
             if total {
@@ -1461,49 +1494,37 @@ fn usage_row(
             } else {
                 spend::label(display(aliases, &model.model), model.tier.as_deref())
             },
-            Style::default().fg(if total { t.good } else { t.model }),
+            usage_label_style(t, total),
         )),
         number(model.requests.to_string()),
-        number(human_count(model.prompt)),
-        number(
-            if model.unreported == model.requests && model.requests > 0 && !total {
-                // Not a zero: the engine said nothing about its cache, and a dash
-                // is the only honest thing to put in the column.
-                Span::styled("-", Style::default().fg(t.dim))
-            } else {
-                Span::raw(human_count(model.cached))
-            },
-        ),
-        number(
-            if model.write_unreported == model.requests && model.requests > 0 {
-                "-".to_string()
-            } else {
-                human_count(model.cache_write)
-            },
-        ),
+        tokens(model.prompt, t.usage.input),
+        if model.unreported == model.requests && model.requests > 0 && !total {
+            // A dash distinguishes missing cache detail from a reported zero.
+            number(Span::styled("-", t.dim))
+        } else {
+            tokens(model.cached, t.usage.read)
+        },
     ];
-    if show_hit {
+    if columns.written {
+        cells.push(
+            if model.write_unreported == model.requests && model.requests > 0 {
+                number(Span::styled("-", t.dim))
+            } else {
+                tokens(model.cache_write, t.usage.write)
+            },
+        );
+    }
+    if columns.hit {
         cells.push(number(hit_span(t, model.hit_rate())));
     }
-    cells.push(number(human_count(model.completion)));
-    if roomy {
-        cells.extend([
-            number(part(charge.map(|charge| charge.input))),
-            number(part(charge.map(|charge| charge.cache_read))),
-            number(part(charge.map(|charge| charge.cache_write))),
-            number(part(charge.map(|charge| charge.output))),
-        ]);
+    cells.push(tokens(model.completion, t.usage.output));
+    if columns.costs {
+        cells.extend(charge_parts(t, model.charge).map(number));
     }
-    cells.push(number(Span::styled(
-        model
-            .cost()
-            .map(dollars)
-            .unwrap_or_else(|| "unpriced".to_string()),
-        Style::default().fg(t.good).add_modifier(Modifier::BOLD),
-    )));
+    cells.push(number(usage_total(t, model.cost(), "unpriced")));
     let row = Row::new(cells);
     if total {
-        row.style(Style::default().add_modifier(Modifier::BOLD))
+        row.style(Style::new().bg(t.raised).add_modifier(Modifier::BOLD))
     } else {
         row
     }
@@ -1517,8 +1538,7 @@ fn number<'a>(content: impl Into<Text<'a>>) -> Cell<'a> {
     Cell::from(text)
 }
 
-/// A rate worth reading at a glance: green once half the context is coming off
-/// the cache, because that is the price of the other half.
+/// Highlight cache hits once half the context is served from the cache.
 fn hit_span(t: &Theme, rate: Option<f64>) -> Span<'static> {
     match rate {
         Some(rate) => Span::styled(
@@ -1527,11 +1547,6 @@ fn hit_span(t: &Theme, rate: Option<f64>) -> Span<'static> {
         ),
         None => Span::styled("n/a", Style::default().fg(t.dim)),
     }
-}
-
-/// One money cell: a part of the charge, or a dash when nothing could price it.
-fn part(amount: Option<f64>) -> String {
-    amount.map(dollars).unwrap_or_else(|| "-".to_string())
 }
 
 /// What the numbers above are not: written under them, in the order a reader
@@ -1696,7 +1711,7 @@ fn draw_charts(frame: &mut Frame, state: &State, area: Rect, mode: Charts) {
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(arrow, Style::default().fg(shade)),
+                Span::styled(arrow, Style::default().fg(t.text)),
                 Span::styled(format!(" {:>7}", human(peak)), Style::default().fg(t.dim)),
             ])),
             label,
@@ -1790,6 +1805,8 @@ enum Align {
 #[derive(Default)]
 struct Cells {
     spans: Vec<Span<'static>>,
+    /// Number of enabled measurement groups, including those with no data.
+    groups: usize,
     /// Blank cells due in front of the next thing drawn.
     owed: usize,
     /// Whether a cell has been placed, so the next one is separated from it.
@@ -1799,6 +1816,20 @@ struct Cells {
 }
 
 impl Cells {
+    /// Add room between measurements without separating the parts of a
+    /// transfer or moving the cut marker. The header uses the same gaps.
+    fn start_column(&mut self, column: Column, extra: usize) {
+        if matches!(
+            column,
+            Column::Sizes | Column::Ttfb | Column::Down | Column::Decode | Column::Tokens
+        ) {
+            if self.groups > 0 {
+                self.owed += extra;
+            }
+            self.groups += 1;
+        }
+    }
+
     fn separate(&mut self) {
         if self.placed && !std::mem::take(&mut self.held) {
             self.owed += 1;
@@ -1835,12 +1866,25 @@ impl Cells {
         }
     }
 
-    fn cell(&mut self, text: impl Into<String>, shade: Color, width: usize, align: Align) {
-        self.put(
-            vec![Span::styled(text.into(), Style::default().fg(shade))],
-            width,
-            align,
-        );
+    fn cell(
+        &mut self,
+        text: impl Into<String>,
+        style: impl Into<Style>,
+        width: usize,
+        align: Align,
+    ) {
+        self.put(vec![Span::styled(text.into(), style)], width, align);
+    }
+
+    /// Highlight savings only when the displayed percentage is nonzero.
+    fn saving(&mut self, t: &Theme, raw: u64, wire: u64) {
+        let percent = saved_percent(raw, wire);
+        let shade = if percent.unwrap_or(0) > 0 {
+            t.events.saving
+        } else {
+            t.dim
+        };
+        self.cell(format_ratio(percent), shade, RATIO_WIDTH, Align::Right);
     }
 
     /// The cell of a field this request has no value for.
@@ -1880,12 +1924,13 @@ impl Cells {
 /// The words over the columns, dim, placed by the same cells the lines are so
 /// each sits over its field. A group of cells has one word: `upload` covers
 /// the pair, its ratio and its time.
-fn events_header(t: &Theme, columns: Columns, widths: EventWidths) -> Line<'static> {
+fn events_header(t: &Theme, columns: Columns, widths: EventWidths, extra: usize) -> Cells {
     let mut line = Cells::default();
     for column in COLUMNS
         .into_iter()
         .filter(|column| columns.contains(*column))
     {
+        line.start_column(column, extra);
         match column {
             Column::Time => line.cell("time", t.dim, TIME_WIDTH, Align::Left),
             Column::Status => line.cell("code", t.dim, STATUS_WIDTH, Align::Right),
@@ -1903,7 +1948,17 @@ fn events_header(t: &Theme, columns: Columns, widths: EventWidths) -> Line<'stat
             }
         }
     }
-    line.line()
+    line
+}
+
+/// Measure the compact header, including the reserved cells after a final
+/// left-aligned label. Share at most two extra spaces per gap on wider panes.
+fn event_spacing(header: &Cells, room: usize) -> usize {
+    let occupied = header.spans.iter().map(Span::width).sum::<usize>() + header.owed;
+    room.saturating_sub(occupied)
+        .checked_div(header.groups.saturating_sub(1))
+        .unwrap_or(0)
+        .min(2)
 }
 
 fn request_line(
@@ -1911,24 +1966,36 @@ fn request_line(
     record: &RequestRecord,
     columns: Columns,
     widths: EventWidths,
+    extra: usize,
     aliases: &ModelAliases,
 ) -> Line<'static> {
-    let status_shade = match record.status {
-        status if status < 300 => t.good,
-        status if status < 400 => t.wire,
-        status if status < 500 => t.time,
-        _ => t.bad,
+    // Keep the model column consistent when the code is hidden. Only use
+    // an actual model for the warning if neither time nor route is visible.
+    let status_column = [Column::Status, Column::Time, Column::Route, Column::Model]
+        .into_iter()
+        .find(|&column| columns.contains(column));
+    let shade = |column, normal| match record.status {
+        400..=499 if status_column == Some(column) => t.time,
+        500.. if status_column == Some(column) => t.bad,
+        _ => normal,
     };
+    let colors = &t.events;
     let mut line = Cells::default();
     for column in COLUMNS
         .into_iter()
         .filter(|column| columns.contains(*column))
     {
+        line.start_column(column, extra);
         match column {
-            Column::Time => line.cell(record.stamp.clone(), t.dim, TIME_WIDTH, Align::Left),
+            Column::Time => line.cell(
+                record.stamp.clone(),
+                shade(column, t.dim),
+                TIME_WIDTH,
+                Align::Left,
+            ),
             Column::Status => line.cell(
                 record.status.to_string(),
-                status_shade,
+                shade(column, t.dim),
                 STATUS_WIDTH,
                 Align::Right,
             ),
@@ -1936,13 +2003,15 @@ fn request_line(
             // about one that finished, which is what the space it takes would
             // have said anyway.
             Column::Cut => line.mark((!record.complete).then_some(("✂", t.time))),
-            // Dim when it is the upstream standing in for a model.
+            // An upstream is a fallback label, even on a failed request.
             Column::Model => line.cell(
                 clipped(event_model(aliases, record), widths.model),
                 if record.model.is_empty() {
-                    t.dim
+                    Style::new().fg(t.dim)
                 } else {
-                    t.model
+                    Style::new()
+                        .fg(shade(column, colors.model))
+                        .add_modifier(Modifier::BOLD)
                 },
                 widths.model as usize,
                 Align::Left,
@@ -1950,8 +2019,7 @@ fn request_line(
             // The route reads abbreviated — `POST ../messages` — so the line
             // still names where the request went without re-spelling the
             // mount and the `/v1/` trunk every line; anything an agent's turns
-            // do not share keeps its full path. Either way it is dim: the
-            // model beside it already says whose turn it was. The query and
+            // do not share keeps its full path. The query and
             // the full method/path live in the detail popup — which is also
             // where `POST /v1/completions` is told apart from its chat
             // sibling, whose tail the abbreviation happens to match.
@@ -1959,7 +2027,7 @@ fn request_line(
                 let (shown, _) = board::route(&record.method, &record.path);
                 let mut spans = vec![Span::styled(
                     clipped(&shown, widths.route),
-                    Style::default().fg(t.dim),
+                    Style::default().fg(shade(column, t.dim)),
                 )];
                 // Every turn rides a pooled connection, so reuse needs no
                 // announcing — a line without the mark is a reused one. A
@@ -1969,7 +2037,7 @@ fn request_line(
                 // `●`/`•` (East Asian ambiguous width). The column keeps a
                 // cell for it past the longest route.
                 if record.handshake().is_some() {
-                    spans.push(Span::styled(".", Style::default().fg(t.time)));
+                    spans.push(Span::styled(".", Style::default().fg(t.text)));
                 }
                 line.put(spans, widths.route as usize + 1, Align::Left);
             }
@@ -1978,36 +2046,39 @@ fn request_line(
                     line.blank(UPLOAD_GROUP);
                     continue;
                 }
-                line.cell(human(record.body_len), t.raw, SIZE_WIDTH, Align::Right);
+                line.cell(human(record.body_len), colors.raw, SIZE_WIDTH, Align::Right);
                 line.glue("→", t.dim);
-                line.cell(human(record.wire_len), t.wire, SIZE_WIDTH, Align::Right);
+                line.cell(
+                    human(record.wire_len),
+                    colors.wire,
+                    SIZE_WIDTH,
+                    Align::Right,
+                );
                 // zstd can round up on incompressible input; the ratio never
                 // claims a negative saving.
                 if record.coding != Coding::None {
-                    line.cell(
-                        ratio(record.body_len, record.wire_len),
-                        t.good,
-                        RATIO_WIDTH,
-                        Align::Right,
-                    );
+                    line.saving(t, record.body_len, record.wire_len);
                 } else {
                     line.blank(RATIO_WIDTH);
                 }
                 match record.upload {
-                    Some(upload) => {
-                        line.cell(human_time(upload), t.time, UPLOAD_WIDTH, Align::Right)
-                    }
+                    Some(upload) => line.cell(
+                        human_time(upload),
+                        colors.duration,
+                        UPLOAD_WIDTH,
+                        Align::Right,
+                    ),
                     None => line.blank(UPLOAD_WIDTH),
                 }
             }
             Column::Ttfb => line.cell(
                 human_time(record.ttfb),
-                t.time,
+                colors.ttfb,
                 DURATION_WIDTH,
                 Align::Right,
             ),
             Column::Down => {
-                line.cell(human(record.received), t.raw, SIZE_WIDTH, Align::Right);
+                line.cell(human(record.received), colors.raw, SIZE_WIDTH, Align::Right);
                 // The answer and what it crossed a hop as: the same pair the
                 // upload column shows, spaced the same way. The upstream hop
                 // first, since behind a receiver that is where the download is
@@ -2015,21 +2086,19 @@ fn request_line(
                 // answer keeps the single size it always had.
                 if let Some(wire) = down_wire(record) {
                     line.glue("→", t.dim);
-                    line.cell(human(wire), t.wire, SIZE_WIDTH, Align::Right);
-                    line.cell(
-                        ratio(record.received, wire),
-                        t.good,
-                        RATIO_WIDTH,
-                        Align::Right,
-                    );
+                    line.cell(human(wire), colors.wire, SIZE_WIDTH, Align::Right);
+                    line.saving(t, record.received, wire);
                 } else {
                     line.skip(1 + SIZE_WIDTH);
                     line.blank(RATIO_WIDTH);
                 }
                 match record.download {
-                    Some(download) => {
-                        line.cell(human_time(download), t.time, DURATION_WIDTH, Align::Right)
-                    }
+                    Some(download) => line.cell(
+                        human_time(download),
+                        colors.duration,
+                        DURATION_WIDTH,
+                        Align::Right,
+                    ),
                     None => line.blank(DURATION_WIDTH),
                 }
             }
@@ -2041,9 +2110,12 @@ fn request_line(
                     RATE_WIDTH,
                     Align::Right,
                 ),
-                Some(rate) => {
-                    line.cell(human_tok_rate(rate.tok_s), t.good, RATE_WIDTH, Align::Right)
-                }
+                Some(rate) => line.cell(
+                    human_tok_rate(rate.tok_s),
+                    colors.rate,
+                    RATE_WIDTH,
+                    Align::Right,
+                ),
                 None => line.blank(RATE_WIDTH),
             },
             // `in→out`, the same pair the compression columns read, then what
@@ -2054,11 +2126,11 @@ fn request_line(
                     line.blank(COUNT_PAIR + 1 + CACHED_WIDTH + 1 + WRITTEN_WIDTH);
                     continue;
                 };
-                line.cell(human_count(usage.prompt), t.raw, COUNT_WIDTH, Align::Right);
+                line.cell(human_count(usage.prompt), t.text, COUNT_WIDTH, Align::Right);
                 line.glue("→", t.dim);
                 line.cell(
                     human_count(usage.completion),
-                    t.wire,
+                    t.text,
                     COUNT_WIDTH,
                     Align::Right,
                 );
@@ -2120,26 +2192,41 @@ fn events(state: &State, width: u16) -> Paragraph<'static> {
         &state.aliases,
     ));
     state.event_widths.set(widths);
-    let rows = visible.into_iter().map(|(entry, selected)| {
-        let line = match entry {
-            Entry::Request(record) => {
-                request_line(t, record, state.columns, widths, &state.aliases)
-            }
-            Entry::Log {
-                stamp,
-                level,
-                message,
-            } => log_line(t, stamp, *level, message),
-        };
-        if selected {
-            line.style(t.cursor())
-        } else {
-            line
+    let room = usize::from(width.saturating_sub(2));
+    let compact = events_header(t, state.columns, widths, 0);
+    let extra = event_spacing(&compact, room);
+    let mut lines = Vec::with_capacity(visible.len() + 1);
+    let mut layout = |header: Cells, extra| {
+        lines.clear();
+        lines.push(header.line());
+        for &(entry, selected) in &visible {
+            let line = match entry {
+                Entry::Request(record) => {
+                    let row = request_line(t, record, state.columns, widths, extra, &state.aliases);
+                    // Long times or large sizes can exceed the header's budget.
+                    if extra > 0 && row.width() > room {
+                        return false;
+                    }
+                    row
+                }
+                Entry::Log {
+                    stamp,
+                    level,
+                    message,
+                } => log_line(t, stamp, *level, message),
+            };
+            lines.push(if selected {
+                line.style(t.cursor())
+            } else {
+                line
+            });
         }
-    });
-    let lines: Vec<Line> = std::iter::once(events_header(t, state.columns, widths))
-        .chain(rows)
-        .collect();
+        true
+    };
+    // Keep the header and every request aligned when reclaiming the gaps.
+    if extra == 0 || !layout(events_header(t, state.columns, widths, extra), extra) {
+        layout(compact, 0);
+    }
 
     let position = if state.follow {
         Span::styled("FOLLOW", Style::default().fg(t.good))
@@ -2281,33 +2368,35 @@ fn column_lines(state: &State, height: u16) -> Vec<Line<'static>> {
     lines
 }
 
-/// The theme picker: every theme by name, with a chip of each color it
-/// draws data in. The dashboard around it already wears the theme under the
-/// cursor, so the list only has to say what the others would be.
-fn theme_lines(state: &State) -> Vec<Line<'static>> {
+/// Preview a transfer on each palette's own background. The terminal's
+/// default colors are only known when the terminal itself draws them.
+fn theme_lines(state: &State, height: u16) -> Vec<Line<'static>> {
     let t = state.theme;
-    let mut lines: Vec<Line<'static>> = THEMES
-        .iter()
+    let rows = usize::from(height.saturating_sub(3));
+    let first = (state.themes_at + 1).saturating_sub(rows);
+    let mut lines: Vec<Line<'static>> = theme::available()
+        .into_iter()
         .enumerate()
+        .skip(first)
+        .take(rows)
         .map(|(at, theme)| {
-            let mut spans = vec![Span::raw(format!(" {:<18}", theme.name))];
-            // Spaces on a background rather than a glyph in the color: a
-            // square is East Asian ambiguous width, and two cells of nothing
-            // are two cells everywhere. The color goes on both sides of the
-            // cell, so a reversed cursor line swaps it for itself.
-            for color in [
-                theme.raw,
-                theme.wire,
-                theme.good,
-                theme.time,
-                theme.bad,
-                theme.model,
-            ] {
-                spans.push(Span::styled("  ", Style::default().fg(color).bg(color)));
-                spans.push(Span::raw(" "));
+            let selected = at == state.themes_at;
+            let marker = if selected { '>' } else { ' ' };
+            let mut spans = vec![Span::raw(format!("{marker} {:<17}", theme.name))];
+            if theme.surface == Color::Reset {
+                spans.push(Span::raw(" Use terminal colors"));
+            } else {
+                let sample = Style::new().bg(theme.surface);
+                spans.extend([
+                    Span::styled(" 485KB", sample.fg(theme.events.raw)),
+                    Span::styled("→", sample.fg(theme.dim)),
+                    Span::styled("  3KB ", sample.fg(theme.events.wire)),
+                    Span::styled("-99%", sample.fg(theme.events.saving)),
+                    Span::styled("  3ms ", sample.fg(theme.events.duration)),
+                ]);
             }
             let line = Line::from(spans);
-            if at == state.themes_at {
+            if selected {
                 line.style(t.raised_cursor())
             } else {
                 line
@@ -2315,7 +2404,7 @@ fn theme_lines(state: &State) -> Vec<Line<'static>> {
         })
         .collect();
     lines.push(Line::from(Span::styled(
-        " ↑↓ try · ↵ keep (for the next run too) · esc put back",
+        " ↑↓ preview    ↵ keep    esc cancel",
         Style::default().fg(t.dim),
     )));
     lines
@@ -2324,7 +2413,11 @@ fn theme_lines(state: &State) -> Vec<Line<'static>> {
 // -------------------------------------------------------------------- popups
 
 fn popup(t: &Theme, frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line<'static>>) {
-    let limit = if title.starts_with("costs") { 92 } else { 72 };
+    let limit = match title {
+        "theme" => 46,
+        _ if title.starts_with("costs") => 92,
+        _ => 72,
+    };
     let width = area.width.min(limit.max(MIN_WIDTH));
     let height = (lines.len().min(u16::MAX as usize - 2) as u16 + 2).min(area.height);
     let box_area = Rect {
@@ -2514,7 +2607,7 @@ mod tests {
     use super::*;
     use crate::forwarder::{CompressionIssue, StatsView};
     use crate::telemetry::{Event, StreamTiming};
-    use crate::tui::theme::{TERMINAL, THEMES};
+    use crate::tui::theme::{TERMINAL, THEMES, WALNUT};
     use crate::usage::Usage;
     use crate::watch;
     use ratatui::Terminal;
@@ -2849,6 +2942,7 @@ mod tests {
 
         // The backdrop loses emphasis without losing content; the dialog
         // keeps its semantic colors, and closing it restores every cell.
+        state.theme = &WALNUT;
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         state.flights_open = false;
         terminal
@@ -2875,13 +2969,13 @@ mod tests {
                 && (top % 80..=bottom % 80).contains(&(index % 80));
             if !inside {
                 assert_eq!(cell.symbol(), dashboard.content()[index].symbol());
-                assert_eq!(cell.fg, TERMINAL.border);
-                assert_eq!(cell.bg, Color::Reset);
+                assert_eq!(cell.fg, WALNUT.border);
+                assert_eq!(cell.bg, WALNUT.surface);
                 assert!(cell.modifier.is_empty());
             }
         }
-        assert!(overlay.content().iter().any(|c| c.fg == TERMINAL.model));
-        assert_eq!(overlay.content()[top + 2].fg, TERMINAL.accent);
+        assert!(overlay.content().iter().any(|c| c.fg == WALNUT.model));
+        assert_eq!(overlay.content()[top + 2].fg, WALNUT.accent);
         assert!(overlay.content()[top + 2].modifier.contains(Modifier::BOLD));
         state.flights_open = false;
         terminal
@@ -3118,14 +3212,14 @@ mod tests {
         aliases: &ModelAliases,
     ) -> Line<'static> {
         let widths = event_widths(std::iter::once(record), aliases);
-        super::request_line(t, record, columns, widths, aliases)
+        super::request_line(t, record, columns, widths, 0, aliases)
     }
 
     /// The decode cell alone and the shade it was drawn in, or nothing for a
     /// request with no rate to show.
     fn rate_cell(record: &RequestRecord) -> Option<(String, Option<Color>)> {
         request_line(
-            &TERMINAL,
+            &WALNUT,
             record,
             Columns::parse("decode").unwrap(),
             &ModelAliases::new(),
@@ -3271,7 +3365,7 @@ mod tests {
         );
         assert_eq!(
             rate_cell(&streamed),
-            Some(("119".to_string(), Some(TERMINAL.good)))
+            Some(("119".to_string(), Some(WALNUT.events.rate)))
         );
         assert_eq!(field_text(&streamed, "decode"), "119 tok/s");
 
@@ -3323,7 +3417,7 @@ mod tests {
         });
         assert_eq!(
             rate_cell(&gemini),
-            Some(("~594".to_string(), Some(TERMINAL.dim)))
+            Some(("~594".to_string(), Some(WALNUT.dim)))
         );
         assert_eq!(field_text(&gemini, "decode"), "~594 tok/s (short stream)");
 
@@ -3333,7 +3427,7 @@ mod tests {
         });
         assert_eq!(
             rate_cell(&gemini),
-            Some(("178".to_string(), Some(TERMINAL.good)))
+            Some(("178".to_string(), Some(WALNUT.events.rate)))
         );
         assert_eq!(field_text(&gemini, "decode"), "178 tok/s");
     }
@@ -3491,6 +3585,32 @@ mod tests {
         assert_eq!(end(&cells("codex"), "977KB"), end(&header, "raw"), "{out}");
         assert_eq!(end(&cells("codex"), "34KB"), end(&header, "wire"), "{out}");
         assert_eq!(cells("codex").len(), header.len(), "{out}");
+    }
+
+    #[test]
+    fn large_upstream_totals_keep_their_leading_digits_in_each_table_layout() {
+        let mut state = State::new();
+        let mib = 1024 * 1024;
+        state.models.push(crate::tui::state::ModelRow {
+            name: "codex".into(),
+            view: StatsView {
+                requests: 1,
+                body_bytes: 152_706 * mib / 10,
+                wire_bytes: 29_818 * mib / 10,
+                ..StatsView::default()
+            },
+        });
+        for width in [78, 103, 114, 146] {
+            let out = screen(width, 44, &state);
+            let row = out
+                .lines()
+                .find(|line| line.starts_with("│ codex"))
+                .unwrap();
+            let header = table_header(&out);
+            assert_eq!(ends_at(row, "15270.6MB"), ends_at(&header, "raw"));
+            assert_eq!(ends_at(row, "2981.8MB"), ends_at(&header, "wire"));
+            assert_eq!(ends_at(row, "12288.8MB (-80%)"), ends_at(&header, "saved"));
+        }
     }
 
     #[test]
@@ -3981,6 +4101,116 @@ mod tests {
         assert!(screen(60, 20, &state).contains("too small"));
     }
 
+    #[test]
+    fn usage_matches_token_colors_to_charges_in_both_views() {
+        let mut state = usage_state();
+        state.usage_written = true;
+        let table = state.usage.as_mut().unwrap();
+        for row in [&mut table.rows[0], &mut table.total] {
+            row.cache_write = 1234;
+            row.charge.as_mut().unwrap().cache_write = 0.5;
+        }
+        for t in THEMES {
+            state.theme = t;
+            let mut terminal = Terminal::new(TestBackend::new(130, 20)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, &state, &header()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let cell = |value: &str| {
+                buffer
+                    .content()
+                    .chunks(130)
+                    .find_map(|row| {
+                        let text: String = row.iter().map(|cell| cell.symbol()).collect();
+                        let start = text.find(value)?;
+                        Some(&row[display_width(&text[..start])])
+                    })
+                    .unwrap_or_else(|| panic!("missing {value} in {}", t.id))
+            };
+            let costs = cost_lines(t, state.usage.as_ref().unwrap(), &state.aliases, 90);
+            let priced = &costs[2];
+            for (count, money, color) in [
+                ("113M", "$2.38", t.usage.input),
+                ("111M", "$18.89", t.usage.read),
+                ("1234", "$0.500", t.usage.write),
+                ("478K", "$4.07", t.usage.output),
+            ] {
+                assert_eq!(cell(count).fg, color);
+                assert_eq!(cell(money).fg, color);
+                let amount = priced
+                    .spans
+                    .iter()
+                    .find(|s| s.content.trim() == money)
+                    .unwrap();
+                assert_eq!(amount.style.fg, Some(color));
+            }
+            assert_eq!(cell("model-epsilon").fg, t.events.model);
+            assert!(cell("model-epsilon").modifier.contains(Modifier::BOLD));
+            assert_eq!(cell("n/a").fg, t.dim);
+            assert_eq!(cell("$25.84").fg, t.good);
+            assert_eq!(cell("$29.77").bg, t.raised);
+            assert!(cell("$29.77").modifier.contains(Modifier::BOLD));
+        }
+    }
+
+    #[test]
+    fn missing_prices_and_zero_charges_are_quiet_and_distinct() {
+        let t = &WALNUT;
+        let missing = charge_parts(t, None);
+        let free = charge_parts(t, Some(spend::Charge::default()));
+        for (unknown, zero) in missing.iter().zip(free) {
+            assert_eq!(unknown, &Span::styled("-", t.dim));
+            assert_eq!(zero, Span::styled("$0", t.dim));
+        }
+        assert_eq!(
+            usage_total(t, None, "unpriced"),
+            Span::styled("unpriced", t.dim)
+        );
+    }
+
+    #[test]
+    fn usage_toggles_written_tokens_without_changing_costs_or_column_alignment() {
+        let mut state = usage_state();
+        let table = state.usage.as_mut().unwrap();
+        for row in [&mut table.rows[0], &mut table.total] {
+            row.cache_write = 1234;
+            row.charge.as_mut().unwrap().cache_write = 0.5;
+        }
+        for width in [USAGE_MIN_WIDTH, 85, USAGE_ROOMY] {
+            let hidden = screen(width, 20, &state);
+            assert!(hidden.contains("w writes"), "{hidden}");
+            assert!(hidden.contains("98.8%"), "{hidden}");
+
+            press(&mut state, KeyCode::Char('w'));
+            let shown = screen(width, 20, &state);
+            assert_eq!(shown.contains("98.8%"), width >= 85, "{shown}");
+            for (out, written) in [(&hidden, false), (&shown, true)] {
+                let header = out.lines().find(|line| line.contains("reqs")).unwrap();
+                let model = out
+                    .lines()
+                    .find(|line| line.contains("model-epsilon"))
+                    .unwrap();
+                let total = out.lines().find(|line| line.contains("$29.77")).unwrap();
+                assert_eq!(ends_at(header, "output"), ends_at(model, "478K"));
+                assert_eq!(ends_at(header, "total$"), ends_at(total, "$29.77"));
+                if width >= USAGE_ROOMY {
+                    assert_eq!(ends_at(header, "write$"), ends_at(model, "$0.500"));
+                }
+                if written {
+                    assert_eq!(ends_at(header, "written"), ends_at(model, "1234"));
+                    assert_eq!(ends_at(header, "written"), ends_at(total, "1234"));
+                } else {
+                    assert!(!header.contains("written"), "{header}");
+                    assert!(!model.contains("1234"), "{model}");
+                    assert!(!total.contains("1234"), "{total}");
+                }
+            }
+            press(&mut state, KeyCode::Char('w'));
+            assert_eq!(screen(width, 20, &state), hidden);
+        }
+    }
+
     /// A model and its tier outgrow the 20 columns a label always had: the
     /// column widens to keep the whole name, in the table and in the costs
     /// popup, and the numbers stay in their columns beside it.
@@ -4286,6 +4516,95 @@ mod tests {
         display_width(&line[..at + word.len()])
     }
 
+    fn assert_shade(line: &Line<'_>, value: &str, expected: Color) {
+        let shade = line
+            .spans
+            .iter()
+            .find(|span| span.content == value)
+            .and_then(|span| span.style.fg);
+        assert_eq!(shade, Some(expected), "{value:?} in {:?}", text(line));
+    }
+
+    #[test]
+    fn event_colors_distinguish_transfers_times_and_nonzero_savings() {
+        let t = &WALNUT;
+        let aliases = ModelAliases::new();
+        let mut req = record("astra", 200);
+        let line = request_line(t, &req, Columns::ALL, &aliases);
+        let colors = &t.events;
+        for (value, shade) in [
+            ("23:41:02", t.dim),
+            ("200", t.dim),
+            ("astra", colors.model),
+            ("688KB", colors.raw),
+            ("206KB", colors.wire),
+            ("-70%", colors.saving),
+            ("310ms", colors.duration),
+            ("17.44s", colors.ttfb),
+            ("0.5KB", colors.raw),
+            ("0.1KB", colors.wire),
+            ("-87%", colors.saving),
+            ("18ms", colors.duration),
+        ] {
+            assert_shade(&line, value, shade);
+        }
+
+        req.wire_len = 0;
+        req.received_wire = req.received + 1;
+        let line = request_line(t, &req, Columns::ALL, &aliases);
+        assert_shade(&line, "-", t.dim);
+        assert_shade(&line, "-0%", t.dim);
+    }
+
+    #[test]
+    fn only_named_models_are_bold_even_when_an_upstream_has_the_same_label() {
+        let columns = Columns::parse("time,cut,model").unwrap();
+        let aliases = ModelAliases::from([("model-a".into(), "chatgpt".into())]);
+        let mut req = record("model-a", 200);
+        req.upstream = "chatgpt".into();
+        for t in THEMES.into_iter().chain([&TERMINAL]) {
+            for (model, expected, bold) in [("model-a", t.events.model, true), ("", t.dim, false)] {
+                req.model = model.into();
+                let line = request_line(t, &req, columns, &aliases);
+                assert_eq!(text(&line), "23:41:02 chatgpt");
+                let name = line.spans.last().unwrap();
+                assert_eq!(name.style.fg, Some(expected));
+                assert_eq!(name.style.add_modifier.contains(Modifier::BOLD), bold);
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_status_prefers_the_time_or_route_and_never_highlights_an_upstream() {
+        let t = &WALNUT;
+        let aliases = ModelAliases::new();
+        for (status, shade) in [(451, t.time), (502, t.bad)] {
+            let mut req = record("astra", status);
+            req.upstream = "chatgpt".into();
+            for (name, normal) in [("astra", t.events.model), ("chatgpt", t.dim)] {
+                let render =
+                    |columns| request_line(t, &req, Columns::parse(columns).unwrap(), &aliases);
+                let line = render("time,status,model");
+                assert_shade(&line, &status.to_string(), shade);
+                assert_shade(&line, "23:41:02", t.dim);
+                assert_shade(&line, name, normal);
+                let line = render("time,cut,model,route");
+                assert_shade(&line, "23:41:02", shade);
+                assert_shade(&line, name, normal);
+                assert_shade(&line, "POST ../completions", t.dim);
+                let line = render("model,route");
+                assert_shade(&line, "POST ../completions", shade);
+                assert_shade(&line, name, normal);
+                assert_shade(
+                    &render("model"),
+                    name,
+                    if req.model.is_empty() { t.dim } else { shade },
+                );
+                req.model.clear();
+            }
+        }
+    }
+
     /// Every line puts a field in the same columns, under the header's word
     /// for it, whatever else the request has to show: a field it lacks leaves
     /// its cell blank instead of pulling the rest of the line left.
@@ -4315,13 +4634,14 @@ mod tests {
 
         let widths = event_widths([&full, &sparse].into_iter(), &aliases);
         assert_eq!(widths.model, 24);
-        let header = text(&events_header(&TERMINAL, Columns::ALL, widths));
+        let header = text(&events_header(&TERMINAL, Columns::ALL, widths, 0).line());
         let line = |record| {
             text(&super::request_line(
                 &TERMINAL,
                 record,
                 Columns::ALL,
                 widths,
+                0,
                 &aliases,
             ))
         };
@@ -4357,6 +4677,79 @@ mod tests {
         );
     }
 
+    #[test]
+    fn event_gaps_expand_and_contract_without_moving_values_off_their_headers() {
+        let mut state = State::new();
+        state.columns = Columns::parse("sizes,ttfb,down,decode").unwrap();
+        state.viewport = 2;
+        let mut full = record("m", 200);
+        full.usage = Some(Usage {
+            completion: 891,
+            ..Default::default()
+        });
+        full.stream_timing = Some(StreamTiming {
+            span: 7.5,
+            max_gap: 0.1,
+        });
+        let mut sparse = record("m", 200);
+        sparse.body_len = 0;
+        sparse.ttfb = 0.266;
+        for request in [full, sparse] {
+            state.push(Event::Request(Arc::new(request)));
+        }
+
+        // The four groups fill 63 cells before the two borders. Each
+        // additional three cells buys one more space in all three gaps.
+        for (width, extra) in [(65, 0), (68, 1), (71, 2), (100, 2), (67, 0)] {
+            let out = screen(width, 24, &state);
+            let (_, events) = out.split_once(" events ").unwrap();
+            let row = |word| events.lines().find(|line| line.contains(word)).unwrap();
+            let header = row("tok/s");
+            let full = row("17.44s");
+            let sparse = row("266ms");
+            assert_eq!(ends_at(header, "ttfb"), 32 + extra);
+            assert_eq!(ends_at(full, "17.44s"), ends_at(header, "ttfb"));
+            assert_eq!(ends_at(sparse, "266ms"), ends_at(header, "ttfb"));
+            assert_eq!(ends_at(full, "18ms"), ends_at(sparse, "18ms"));
+            assert_eq!(ends_at(header, "tok/s"), 64 + 3 * extra);
+            assert_eq!(ends_at(full, "119"), ends_at(header, "tok/s"));
+        }
+    }
+
+    #[test]
+    fn wide_upload_times_reclaim_event_spacing_before_clipping_the_download() {
+        let mut state = State::new();
+        state.columns = Columns::parse("sizes,ttfb,down").unwrap();
+        state.viewport = 2;
+        let mut slow = record("m", 200);
+        slow.upload = Some(12.5);
+        state.push(Event::Request(Arc::new(record("m", 200))));
+        state.push(Event::Request(Arc::new(slow)));
+        let out = screen(61, 24, &state);
+        let (_, events) = out.split_once(" events ").unwrap();
+        assert!(events.contains("12.50s 17.44s"), "{events}");
+        assert!(events.contains("310ms 17.44s"), "{events}");
+        assert_eq!(events.matches("18ms").count(), 2, "{events}");
+    }
+
+    #[test]
+    fn event_gaps_reserve_the_full_last_group_and_require_two_groups() {
+        let spacing = |columns, room| {
+            let header = events_header(
+                &WALNUT,
+                Columns::parse(columns).unwrap(),
+                EventWidths::default(),
+                0,
+            );
+            event_spacing(&header, room)
+        };
+        let compact = DURATION_WIDTH + 1 + DOWN_GROUP;
+        assert_eq!(spacing("ttfb,down", compact), 0);
+        assert_eq!(spacing("ttfb,down", compact + 1), 1);
+        assert_eq!(spacing("time,down", 100), 0);
+        assert_eq!(spacing("time,model", 100), 0);
+    }
+
     /// A name past its column's bound is clipped rather than widening every
     /// line, and a column never narrows while the filter stands.
     #[test]
@@ -4370,6 +4763,7 @@ mod tests {
             &long,
             Columns::parse("model,ttfb").unwrap(),
             widths,
+            0,
             &aliases,
         ));
         assert_eq!(line, "a-model-whose-name-runs-wel… 17.44s");
@@ -4564,14 +4958,13 @@ mod tests {
         scenes
     }
 
-    /// `T` lists every theme with chips of its data colors, on the cursor's
-    /// ground where the cursor is, with the keys under the list.
+    /// The name takes the cursor's background, the sample keeps its own.
     #[test]
     fn the_theme_picker_names_every_theme_and_marks_the_cursor() {
         let mut state = populated();
         state.theme = &crate::tui::theme::CATPPUCCIN_LATTE;
         state.themes = true;
-        state.themes_at = 3;
+        state.themes_at = THEMES.iter().position(|&t| t == state.theme).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal
             .draw(|frame| draw(frame, &state, &header()))
@@ -4592,17 +4985,31 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("↵ keep")), "{rows:#?}");
         let at = rows
             .iter()
-            .position(|row| row.contains("Catppuccin Latte"))
+            .position(|row| row.contains("> Catppuccin Latte"))
             .unwrap();
         let column = rows[at].find("Catppuccin Latte").unwrap();
         let cell = &buffer.content()[at * 100 + rows[at][..column].chars().count()];
         assert_eq!(Some(cell.bg), state.theme.select_raised);
-        let chip = |theme: &Theme| {
-            buffer.content()[at * 100..(at + 1) * 100]
+        for theme in theme::available() {
+            let at = rows
                 .iter()
-                .any(|cell| cell.bg == theme.model)
-        };
-        assert!(chip(state.theme), "the row's own colors");
+                .position(|row| row.contains(theme.name))
+                .unwrap();
+            if theme.surface == Color::Reset {
+                assert!(rows[at].contains("Use terminal colors"));
+                continue;
+            }
+            let column = rows[at].find("-99%").unwrap();
+            let cell = &buffer.content()[at * 100 + rows[at][..column].chars().count()];
+            assert_eq!((cell.fg, cell.bg), (theme.events.saving, theme.surface));
+        }
+        state.themes_at = THEMES.len() - 1;
+        state.theme = THEMES[state.themes_at];
+        let short = screen(44, 10, &state);
+        assert!(
+            short.contains(&format!("> {}", state.theme.name)) && short.contains("↵ keep"),
+            "{short}"
+        );
     }
 
     /// A catalog fetch counts, but a successful one is not a line: the event
@@ -4742,7 +5149,7 @@ mod tests {
 
     #[test]
     fn model_less_request_line_falls_back_to_dim_upstream_while_detail_keeps_dash() {
-        let mut req = record("", 451);
+        let mut req = record("", 200);
         req.upstream = "chatgpt".into();
         req.method = http::Method::POST;
         req.path = "/backend-api/ps/mcp".into();
@@ -4780,7 +5187,7 @@ mod tests {
     /// light theme, with whatever text it holds drawn for the other one.
     #[test]
     fn a_painted_theme_leaves_no_cell_to_the_terminal() {
-        for theme in &THEMES[1..] {
+        for theme in THEMES {
             for (name, mut state) in scenes() {
                 state.theme = theme;
                 for (width, height) in [(150, 44), (80, 24), (40, 8)] {

@@ -65,7 +65,7 @@ pub struct Args {
     #[cfg(feature = "tui")]
     #[arg(long,value_name="LIST",value_delimiter=',',value_parser=column,requires="tui")]
     pub event_columns: Option<Vec<Column>>,
-    /// Draw the dashboard in this theme for one run, such as catppuccin-mocha,
+    /// Draw the dashboard in this theme for one run, such as walnut,
     /// leaving the one `T` saved alone.
     #[cfg(feature = "tui")]
     #[arg(long, value_name = "ID", value_parser = theme_id, requires = "tui")]
@@ -331,10 +331,7 @@ mod tests {
         let err = Args::try_parse_from(["portway", "--tui", "--theme", "Nord"])
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("terminal, portway-dark, catppuccin-mocha"),
-            "{err}"
-        );
+        assert!(err.contains("terminal, walnut, portway-dark"), "{err}");
         assert!(Args::try_parse_from(["portway", "--theme", "nord"]).is_err());
         assert_eq!(Args::default().theme, None);
     }

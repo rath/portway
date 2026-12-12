@@ -134,8 +134,11 @@ with `INFO` `client_disconnect` logs on those non-inference routes. Press `b`
 to show or hide them (`+bg` appears beside the active filter). These requests
 and aborts still appear in the request log and SQLite history and count toward
 traffic and abort totals. Inference routes, redirects, errors, and interrupted
-responses stay visible by default, and a model-less request line falls back to
-its upstream name in dim text rather than a bare `-`.
+responses stay visible by default. The event list shows model names in bold.
+When the request has no model, its upstream name stays dim even on errors.
+If you hide the status column, the timestamp carries the 4xx warning or 5xx
+error color. If the time is also hidden, the color moves to the route, then
+to the model name if the route is hidden too.
 
 The model table shows at most three recently used models, prioritizing models
 with requests in flight, then the latest completed requests. Unused configured
@@ -266,10 +269,17 @@ adds `--config` automatically must omit it for remote attach.
 | `←` / `→` in usage | Change the date window |
 | `↑` / `↓`, `k` / `j`, mouse wheel in usage | Scroll the table and notes |
 | `PgUp` / `PgDn`, `Home` / `End` in usage | Page, top, or bottom |
+| `w` in usage | Show or hide the `written` cache token count for this session |
 | `p` in usage | Cost breakdown |
 | `c` | Event column picker |
 | `T` | Color theme picker |
 | `?` / `Esc` | Help / close popup |
+
+In truecolor themes, each token count shares a color with its cost. For
+example, `cached` matches `read$` and `output` matches `out$`. Press `p` to
+see the same colors in the cost breakdown at any supported width.
+Usage starts with `written` hidden. Cache writes still count toward the total,
+and wider screens show their cost in `write$`.
 
 `--event-columns time,route,decode,tokens` sets columns for one invocation.
 The picker keeps the selected column visible and saves changes in `portway.tui`.
@@ -279,14 +289,15 @@ process alive.
 
 Request lines in the event pane form a table under a header row. Numbers are
 right-aligned in fixed-width cells, and a field a request lacks leaves its cell
-blank. `upload` and `download` each show the decoded size, the size on the
-wire, the saving, and the transfer time. The `model` and `route` columns are as
-wide as the longest name shown under the current filter, up to 28 and 32
-columns; a longer name ends in `…`. `tokens` is the last column: input and
-output counts, the share of the input read from a prompt cache under `cached`,
-and the tokens written to that cache under `written`. A narrow terminal cuts
-lines from the right, so the token counts go first. Log lines keep the full
-width.
+blank. When there is room, the table adds up to two extra spaces between
+measurement groups. `upload` and `download` each show the decoded size, the
+size on the wire, the saving, and the transfer time. The `model` and `route`
+columns grow to fit the longest name shown under the current filter, up to 28
+and 32 columns respectively. A longer name ends in `…`. The last group,
+`tokens`, shows input and output counts, the share of the input read from a
+prompt cache under `cached`, and the tokens written to that cache under
+`written`. A narrow terminal cuts lines from the right, so the token counts
+go first. Log lines keep the full width.
 
 The `decode` column divides the reported output tokens (including reasoning)
 by the time from the first to the last nonempty decoded upstream body chunk.
@@ -305,17 +316,24 @@ single longest gap. Below 3s the rate carries a `~` because the provider may
 buffer output before the first body chunk. Portway measures TTFB when response
 headers arrive. At 3s or more the same gap requirement applies.
 
-`T` chooses the dashboard's colors: `terminal`, the sixteen colors of whatever
-theme the terminal already has, or one of the web console's palettes under the
-same names (`portway-dark`, `catppuccin-mocha`, `catppuccin-latte`,
-`tokyo-night`, `nord`, `dracula`, `gruvbox`), which paint their own background.
-Moving the cursor previews each one on the whole dashboard; `Enter` keeps it in
-`portway.tui` and `Esc` puts the previous one back. `--theme catppuccin-latte`
-sets one for a single invocation. With no theme saved, the dashboard starts in
-Catppuccin Mocha when `COLORTERM` is `truecolor` or `24bit`, and in `terminal`
-otherwise. The palettes need 24-bit color: on a terminal without it, or over an
-SSH session that does not pass `COLORTERM` along, choose `terminal` or set
-`COLORTERM`.
+Press `T` to compare a sample request across themes. Move the cursor to preview
+a theme on the whole dashboard. `Enter` saves it in `portway.tui` and `Esc`
+restores the previous selection. To try ivory text and amber highlights on a
+warm dark background for one session, run `portway --tui --theme walnut`.
+
+The nine 24-bit palettes are `terminal`, `walnut`, `portway-dark`,
+`catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `nord`, `dracula` and
+`gruvbox`. The TUI uses its own shades for text, selection and charts, including
+for themes that share a name with the web console. In Events, each palette
+distinguishes model names, decoded sizes, wire sizes, nonzero savings,
+transfer times, TTFB and measured token rates. Estimates stay dim.
+
+When `COLORTERM` is `truecolor` or `24bit`, `terminal` uses sage accents on a
+dark background. Otherwise it inherits the terminal's foreground and background
+and uses ANSI colors for warnings and errors. This also applies to a saved
+`terminal` selection. With no saved selection the dashboard starts in Catppuccin
+Mocha on a truecolor terminal and in `terminal` elsewhere. The other named
+themes always request 24-bit color.
 
 `--tui`, `--attach`, `--client-cert`, `--event-columns` and `--theme` are
 absent in builds without the `tui` feature.
