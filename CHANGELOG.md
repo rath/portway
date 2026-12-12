@@ -7,24 +7,20 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-12
+
 ### Added
 
-- Prepare `portway` and `portway-core` for crates.io: package metadata, a
-  README for each crate, and the license text inside both packages. The
-  `portway-core` README is also the crate's documentation, with examples
-  compiled as doctests.
+- Publish `portway` and `portway-core` on crates.io. Install the command with
+  `cargo install portway`, or embed the library with `cargo add portway-core`.
+  Each package carries its own README and the license text; the `portway-core`
+  README is also the crate's documentation, with examples compiled as
+  doctests.
 
 ### Changed
 
 - Update dependencies within their compatible ranges, replacing the yanked
   serde 1.0.229.
-
-### Security
-
-- Update serde_json to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
-  RUSTSEC-2026-0659. Portway parses usage objects from upstream responses, so
-  a hostile upstream could overflow the stack of a forwarder or receiver built
-  with an earlier serde_json (RUSTSEC-2026-0650).
 
 ### Fixed
 
@@ -32,6 +28,13 @@ version may contain breaking changes.
   `cargo install` unpacks under `~/.cargo/registry`, where an enclosing git
   repository, such as a home directory kept in git, could add its own hash
   and `dirty` flag to `portway --version`.
+
+### Security
+
+- Update serde_json to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659. Portway parses usage objects from upstream responses, so
+  a hostile upstream could overflow the stack of a forwarder or receiver built
+  with an earlier serde_json (RUSTSEC-2026-0650).
 
 ## [0.7.0] - 2026-12-12
 
@@ -696,7 +699,8 @@ The first public release.
   FAQ; the request compression protocol; a security policy; and contribution
   guidelines.
 
-[Unreleased]: https://github.com/rath/portway/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/rath/portway/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/rath/portway/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/rath/portway/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/rath/portway/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rath/portway/compare/v0.5.0...v0.6.0
