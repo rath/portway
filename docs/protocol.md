@@ -87,12 +87,18 @@ The following decoder-marker contract governs the sender-to-receiver leg.
 | Unknown/multiple coding, or DCZ disabled | 415 + decoder marker and `Accept-Encoding: zstd, gzip` |
 | Application returns an error | Preserve the application's status/body; no decoder marker |
 
+For 400 and 415, the sender requires a single `X-Portway-Decode-Error: 1` field
+to authorize a retry. For a 412 dictionary miss it requires a single
+`X-Dict-Miss: 1` field. If the required field is missing, repeated, or has any
+other value, the sender returns the response without replaying the request.
+
 A marked DCZ 400, dictionary miss, or marked DCZ 415 causes one retry with plain
-zstd. The missed base is discarded; a DCZ 415 disables dictionaries temporarily.
+zstd if compression shrinks the body, otherwise with identity. The sender discards
+the missed base. A marked DCZ 415 disables dictionaries temporarily.
 If that encoded retry itself gets a marked 415, one final identity attempt is
 allowed. Plain zstd/gzip receiving a marked 415 goes directly to identity. Thus a
 request makes at most three encoding attempts. Network errors and application
-errors are not generally replayed; a stale pooled connection can be retried only
+errors are not generally replayed. A stale pooled connection can be retried only
 when the HTTP client returns its unsent request.
 
 Earlier implementations advertising the same codec headers remain usable, but
@@ -145,6 +151,10 @@ response uses an unsupported coding or a stack of codings, its body and all
 Content-Encoding fields pass through unchanged. When the
 response changes encoding, digests (`Content-MD5`, `Digest`, `Content-Digest`,
 `Repr-Digest`) are removed, an `ETag` is kept but weakened (`"x"` becomes
-`W/"x"`, a weak tag is unchanged), and `Vary` includes `Accept-Encoding`. HEAD, 204/304, partial responses, and `no-transform` responses
+`W/"x"`, a weak tag is unchanged), and `Vary` includes `Accept-Encoding`.
+
+For HEAD requests, Portway passes the client's `Accept-Encoding` preferences
+upstream so the returned metadata describes a representation the client accepts.
+HEAD responses, 204, 205, 304, partial responses, and `no-transform` responses
 are not re-encoded. Authentication headers and application payload bytes retain
 their meaning across the compression boundary.
