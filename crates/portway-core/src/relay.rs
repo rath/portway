@@ -405,6 +405,22 @@ impl Drop for RequestLog {
         // also still see the request in flight.
         self._in_flight.end();
         if let Some(reason) = self.end_reason {
+            // A grace drain can still turn a client disconnect into a complete
+            // response or a decoder error. Count only its final outcome.
+            match reason {
+                EndReason::ClientDisconnect => {
+                    self.stats.client_aborts.fetch_add(1, Ordering::Relaxed);
+                }
+                EndReason::UpstreamDisconnect
+                | EndReason::UpstreamError
+                | EndReason::ReadTimeout
+                | EndReason::DecodeError => {
+                    self.stats.upstream_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                // Local encoding failures are not upstream failures. Header
+                // timeouts are already counted before a relay is created.
+                EndReason::EncodeError | EndReason::ResponseHeadersTimeout => {}
+            }
             let ended = self.ended_at.unwrap_or_else(Instant::now);
             let message = format!(
                 "{} {} -> {} | upstream={} reason={} phase=response_body elapsed={:.3}s",
@@ -487,6 +503,8 @@ impl RelayBody {
         self.upstream = None;
         // An error must stop the driver even if the caller retains this body.
         self.lease = None;
+        // End the flight at EOF or failure, independent of the caller's drop.
+        self.log = None;
     }
 
     fn fail(&mut self, reason: EndReason) {
@@ -633,6 +651,10 @@ impl Body for RelayBody {
     type Data = Bytes;
     type Error = std::io::Error;
 
+    fn is_end_stream(&self) -> bool {
+        self.upstream.is_none()
+    }
+
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -708,21 +730,19 @@ impl Body for RelayBody {
                     // The codec's epilogue is the agent's last frame: without it
                     // the stream it decodes would be truncated. `finish` takes
                     // the encoder, so this happens exactly once.
-                    let tail = self.encoder.as_mut().map(Encoder::finish);
-                    if tail.as_ref().is_some_and(|result| result.is_err()) {
-                        self.fail(EndReason::EncodeError);
-                    } else {
-                        self.finish();
-                    }
-                    match tail {
+                    let tail = match self.encoder.as_mut().map(Encoder::finish) {
                         Some(Ok(tail)) if !tail.is_empty() => {
                             self.count_agent(tail.len());
-                            return Poll::Ready(Some(Ok(Frame::data(tail))));
+                            Some(Ok(Frame::data(tail)))
                         }
-                        Some(Err(err)) => return Poll::Ready(Some(Err(err))),
-                        _ => {}
-                    }
-                    return Poll::Ready(None);
+                        Some(Err(err)) => {
+                            self.fail(EndReason::EncodeError);
+                            return Poll::Ready(Some(Err(err)));
+                        }
+                        _ => None,
+                    };
+                    self.finish();
+                    return Poll::Ready(tail);
                 }
                 Poll::Pending => {
                     if self.deadline.as_mut().poll(cx).is_ready() {
@@ -772,7 +792,10 @@ impl Body for OutBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        matches!(self, OutBody::Fixed(None))
+        match self {
+            OutBody::Fixed(slot) => slot.is_none(),
+            OutBody::Relay(relay) => relay.is_end_stream(),
+        }
     }
 
     fn size_hint(&self) -> SizeHint {

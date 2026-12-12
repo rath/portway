@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use http::{Request, StatusCode};
+use http_body::Body;
 use http_body_util::{BodyExt, Full};
 use portway_core::{
     CodingPreference, Event, ForwarderConfig, Receiver, ReceiverConfig, RouteTimeouts, Router,
@@ -581,7 +582,54 @@ async fn body_disconnects_and_decode_errors_have_distinct_reasons() {
             })
             .collect();
         assert_reason(&messages, reason);
-        assert_eq!(router.routes()[0].1.view().idle_conns, 0);
+        let stats = router.routes()[0].1.view();
+        assert_eq!(stats.idle_conns, 0);
+        assert_eq!((stats.upstream_errors, stats.client_aborts), (1, 0));
+    }
+}
+
+#[tokio::test]
+async fn eof_finishes_a_retained_body_and_accounts_for_the_last_encoded_frame() {
+    let up = origin(|mut socket, _| async move {
+        request(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .unwrap();
+    })
+    .await;
+    let (config, events) = config("upstream");
+    let router = Router::single(&config, &up.url, None).unwrap();
+    for coding in ["identity", "gzip", "zstd"] {
+        let mut body = router
+            .clone()
+            .handle(
+                Request::get("/data")
+                    .header("accept-encoding", coding)
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .into_body();
+        let mut bytes = 0;
+        while let Some(frame) = body.frame().await {
+            bytes += frame.unwrap().into_data().unwrap().len() as u64;
+        }
+        assert_eq!(router.routes()[0].1.view().in_flight, 0);
+        assert!(config.telemetry.flights().is_empty());
+        assert!(body.is_end_stream());
+        let Event::Request(record) = events.try_recv().unwrap() else {
+            panic!("expected a request record");
+        };
+        assert!(record.complete);
+        assert_eq!(record.received, 2);
+        assert_eq!(
+            record.received_agent,
+            if coding == "identity" { 0 } else { bytes }
+        );
+        assert!(body.frame().await.is_none());
+        drop(body);
+        assert!(events.try_recv().is_err());
     }
 }
 
@@ -614,9 +662,13 @@ async fn a_read_timeout_closes_the_socket_and_is_not_a_client_disconnect() {
         .await
         .unwrap()
         .unwrap();
-    drop(body);
+    let stats = router.routes()[0].1.view();
+    assert_eq!(stats.in_flight, 0);
+    assert_eq!((stats.upstream_errors, stats.client_aborts), (1, 0));
+    assert!(body.is_end_stream());
     assert_reason(&logs(&events), "read_timeout");
-    assert_eq!(router.routes()[0].1.view().in_flight, 0);
+    drop(body);
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -664,6 +716,9 @@ async fn client_disconnects_are_logged_but_a_successful_grace_drain_is_not() {
         .await
         .unwrap();
         let messages = logs(&events);
+        let stats = router.routes()[0].1.view();
+        assert_eq!(stats.client_aborts, u64::from(!finish));
+        assert_eq!(stats.upstream_errors, 0);
         if finish {
             assert!(
                 messages.iter().all(|line| !line.contains("reason=")),
