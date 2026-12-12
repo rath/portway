@@ -263,6 +263,47 @@ fn local_setup_uses_an_explicit_config_and_keeps_existing_routes() {
 }
 
 #[test]
+fn local_setup_validates_all_routes_before_pointing_clients_at_them() {
+    for extra in [
+        "unused='http://localhost:99999'",
+        "__portway='https://example.com'",
+        "[models]\ncodex='https://example.com'",
+    ] {
+        let h = Home::new();
+        let path = ".config/portway/portway.toml";
+        let config =
+            format!("[upstreams]\ncodex='https://chatgpt.com/backend-api/codex'\n{extra}\n");
+        h.write(path, &config);
+        for apply in [false, true] {
+            let mut args = vec!["setup", "--client", "codex", "--local"];
+            if apply {
+                args.push("--apply");
+            }
+            let output = h.run(&args);
+            assert!(!output.status.success(), "{extra}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("portway.toml"));
+            assert_eq!(h.read(path), config);
+            assert!(!h.0.join(".codex").exists());
+        }
+    }
+}
+
+#[test]
+fn setup_never_writes_a_file_too_large_for_doctor() {
+    let h = Home::new();
+    let path = ".claude/settings.json";
+    let original = format!(r#"{{"value":"{}"}}"#, "a".repeat(1024 * 1024 - 20));
+    h.write(path, &original);
+    let output = h.run(&["setup", "--client", "both", "--local", "--apply"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("would exceed"));
+    assert!(!h.0.join(".codex").exists());
+    assert!(!h.0.join(".config").exists());
+    assert_eq!(h.read(path), original);
+    assert!(backups(&h.0.join(".claude")).is_empty());
+}
+
+#[test]
 fn bad_endpoints_and_mixed_operations_are_rejected() {
     let h = Home::new();
     for url in [

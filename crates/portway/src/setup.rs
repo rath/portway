@@ -245,18 +245,6 @@ fn endpoint(raw: &str) -> Result<String, String> {
     if uri.path() != "/" && !uri.path().is_empty() {
         return Err("use the Portway API listener URL without a path (not /codex, /anthropic, /agy, /v1, or the web console)".into());
     }
-    let authority = uri.authority().ok_or("Portway URL needs a host")?.as_str();
-    let suffix = authority
-        .strip_prefix(uri.host().unwrap_or(""))
-        .unwrap_or("");
-    if !suffix.is_empty()
-        && suffix
-            .strip_prefix(':')
-            .and_then(|p| p.parse::<u16>().ok())
-            .is_none_or(|p| p == 0)
-    {
-        return Err("the Portway URL needs a port between 1 and 65535".into());
-    }
     Ok(upstream.base)
 }
 
@@ -403,6 +391,12 @@ fn local_config(args: &SetupArgs) -> Result<Edit, String> {
         let config: crate::config::Config = toml::from_str(text)
             .map_err(|_| format!("{}: invalid Portway configuration", path.display()))?;
         config.validate(crate::cli::Mode::Forward)?;
+        // Router construction checks every mount, model and destination
+        // without probing the network. One invalid route prevents startup,
+        // even when all the requested client mounts are correct.
+        config
+            .router(crate::cli::Mode::Forward)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
         let required_ok = args.client.targets().iter().all(|target| {
             config.upstreams.get(target.mount()).map(String::as_str)
                 == Some(target.default_upstream())
@@ -449,6 +443,14 @@ fn setup(args: &SetupArgs) -> Result<(), String> {
     }
     for target in args.client.targets() {
         if let Some(edit) = target.plan_edit(&url)? {
+            // Reformatting an existing client file can push it past the
+            // limit used by both setup and doctor on the next invocation.
+            if edit.new.len() as u64 > MAX_CONFIG {
+                return Err(format!(
+                    "{} would exceed 1 MiB after setup",
+                    edit.path.display()
+                ));
+            }
             edits.push(edit);
         }
     }
