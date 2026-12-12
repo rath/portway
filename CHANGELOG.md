@@ -7,6 +7,11 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Update dependencies within their compatible ranges, replacing the yanked
+  serde 1.0.229.
+
 ### Security
 
 - Update serde_json to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
