@@ -40,7 +40,9 @@ async fn origin() -> Origin {
                 let body = portway_core::body::collect_raw(body, 8 << 20)
                     .await
                     .unwrap();
-                let status = if parts.uri.path().ends_with("/400") {
+                let status = if parts.uri.path().ends_with("/205") {
+                    205
+                } else if parts.uri.path().ends_with("/400") {
                     400
                 } else if parts.uri.path().ends_with("/415") {
                     415
@@ -65,6 +67,11 @@ async fn origin() -> Origin {
                     .header("etag", "\"example\"");
                 if let Some(encoding) = encoding {
                     response = response.header("content-encoding", encoding);
+                }
+                if parts.uri.path() == "/hop" {
+                    response = response
+                        .header("connection", "etag, vary")
+                        .header("vary", "*");
                 }
                 if parts.uri.path().ends_with("/stacked") {
                     response = response
@@ -863,6 +870,52 @@ async fn request_no_transform_preserves_the_response_bytes_and_validator() {
         wire
     );
 }
+
+#[tokio::test]
+async fn recoding_does_not_restore_hop_by_hop_validators_or_lose_vary() {
+    let origin = origin().await;
+    let router = Router::single(&config(), &origin.url, None).unwrap();
+    let response = router
+        .handle(
+            Request::post("/hop")
+                .header("accept-encoding", "gzip")
+                .body(Full::new(Bytes::from_static(b"payload")))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    assert!(!response.headers().contains_key("etag"));
+    assert_eq!(response.headers()["vary"], "Accept-Encoding");
+    response.into_body().collect().await.unwrap();
+}
+
+#[tokio::test]
+async fn reset_content_does_not_gain_a_compressed_payload() {
+    let origin = origin().await;
+    let router = Router::single(&config(), &origin.url, None).unwrap();
+    let response = router
+        .clone()
+        .handle(
+            Request::post("/205")
+                .header("accept-encoding", "gzip")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::RESET_CONTENT);
+    assert!(!response.headers().contains_key("content-encoding"));
+    assert!(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
+    assert_eq!(router.routes()[0].1.view().responses_encoded, 0);
+}
+
 #[tokio::test]
 async fn response_transformation_updates_encoding_vary_and_validators() {
     let origin = origin().await;
@@ -900,6 +953,11 @@ async fn response_transformation_updates_encoding_vary_and_validators() {
         .unwrap();
     let response = router.clone().handle(request).await;
     assert_eq!(response.headers()["etag"], "\"example\"");
+    assert_eq!(
+        origin.seen.lock().unwrap().last().unwrap().headers["accept-encoding"],
+        "gzip",
+        "HEAD must describe a representation acceptable to the client"
+    );
     assert_ne!(
         response
             .headers()

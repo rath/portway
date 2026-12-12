@@ -745,7 +745,7 @@ impl Forwarder {
         self.dict_off_locked(CompressionIssue::EncodingRefused);
     }
 
-    fn upstream_headers(&self, client: &HeaderMap) -> HeaderMap {
+    fn upstream_headers(&self, method: &Method, client: &HeaderMap) -> HeaderMap {
         let mut headers = HeaderMap::with_capacity(client.len() + 3);
         for (name, value) in client {
             if !drop_from_request(name.as_str()) && !connection_header(client, name.as_str()) {
@@ -759,9 +759,16 @@ impl Forwarder {
             http::header::HOST,
             HeaderValue::from_str(&self.upstream.authority).expect("authority is a valid header"),
         );
-        if no_transform(client) || client.contains_key(http::header::RANGE) {
-            for value in client.get_all(http::header::ACCEPT_ENCODING) {
-                headers.append(http::header::ACCEPT_ENCODING, value.clone());
+        // A HEAD response describes the selected representation without any
+        // bytes for us to transcode, just like a range must keep its offsets.
+        if method == Method::HEAD
+            || no_transform(client)
+            || client.contains_key(http::header::RANGE)
+        {
+            if !connection_header(client, "accept-encoding") {
+                for value in client.get_all(http::header::ACCEPT_ENCODING) {
+                    headers.append(http::header::ACCEPT_ENCODING, value.clone());
+                }
             }
         } else {
             headers.insert(
@@ -936,7 +943,7 @@ impl Forwarder {
         };
         let t0 = Instant::now();
         self.reprobe_if_due();
-        let mut headers = self.upstream_headers(&client_headers);
+        let mut headers = self.upstream_headers(&method, &client_headers);
         let pre_encoded = client_headers.contains_key(http::header::CONTENT_ENCODING);
 
         let origin = self
@@ -1288,6 +1295,7 @@ impl Forwarder {
         };
         let no_body = method == Method::HEAD
             || parts.status == StatusCode::NO_CONTENT
+            || parts.status == StatusCode::RESET_CONTENT
             || parts.status == StatusCode::NOT_MODIFIED;
         let preserve = no_body
             || parts.status == StatusCode::PARTIAL_CONTENT
@@ -1318,6 +1326,11 @@ impl Forwarder {
         {
             let slot = out.headers_mut().expect("builder has headers");
             for (name, value) in &parts.headers {
+                if drop_from_response(name.as_str())
+                    || connection_header(&parts.headers, name.as_str())
+                {
+                    continue;
+                }
                 if transformed
                     && matches!(
                         name.as_str(),
@@ -1338,11 +1351,7 @@ impl Forwarder {
                     }
                     continue;
                 }
-                if !drop_from_response(name.as_str())
-                    && !connection_header(&parts.headers, name.as_str())
-                {
-                    slot.append(name.clone(), value.clone());
-                }
+                slot.append(name.clone(), value.clone());
             }
             if (method == Method::HEAD || parts.status == StatusCode::NOT_MODIFIED)
                 && let Some(length) = parts.headers.get(http::header::CONTENT_LENGTH)
@@ -1350,8 +1359,7 @@ impl Forwarder {
                 slot.insert(http::header::CONTENT_LENGTH, length.clone());
             }
             if !preserve {
-                let varies = parts
-                    .headers
+                let varies = slot
                     .get_all(http::header::VARY)
                     .iter()
                     .filter_map(|v| v.to_str().ok())
