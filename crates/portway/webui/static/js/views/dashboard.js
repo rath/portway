@@ -259,6 +259,40 @@ export class EventList {
     return this.ctx.state.events;
   }
 
+  async loadOlder() {
+    const { state, api, toast, expired, invalidate } = this.ctx;
+    const epoch = this.store.epoch;
+    if (state.noOlder || this.loadingEpoch === epoch) return;
+    this.loadingEpoch = epoch;
+    $("#load-older").disabled = true;
+    try {
+      const answer = await api.events(this.store.oldest || undefined, 1000);
+      if (epoch !== this.store.epoch) return;
+      // The filter and live tail can both change while the page is in flight.
+      const before = this.store.filtered.length;
+      const added = this.store.prepend(answer.events);
+      const visible = this.store.filtered.length - before;
+      if (!state.follow && visible > 0) {
+        const height = this.rowHeight();
+        // Grow the list first or the browser clamps to the old scroll limit.
+        this.resizeSpacer(height);
+        this.setScroll(this.list.scrollTop + visible * height);
+      }
+      state.noOlder = !added || this.store.size === this.store.capacity || this.store.oldest <= answer.oldest;
+      toast(added ? `${added} older event(s)` : "nothing older is held", added ? "good" : "");
+      invalidate("events");
+    } catch (err) {
+      if (epoch !== this.store.epoch) return;
+      toast(err.message, "bad");
+      if (err.status === 401) expired();
+    } finally {
+      if (epoch === this.store.epoch) {
+        this.loadingEpoch = null;
+        $("#load-older").disabled = state.noOlder;
+      }
+    }
+  }
+
   rowHeight() {
     const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row"));
     return Number.isFinite(value) && value > 0 ? value : 24;
@@ -453,12 +487,16 @@ export class EventList {
     return count;
   }
 
+  resizeSpacer(height) {
+    this.spacer.style.height = `${this.store.filtered.length * height}px`;
+  }
+
   render() {
     const { state } = this.ctx;
     const height = this.rowHeight();
     const length = this.store.filtered.length;
     this.measure();
-    this.spacer.style.height = `${length * height}px`;
+    this.resizeSpacer(height);
     if (state.follow) this.setScroll(Math.max(0, (length + 1) * height - this.list.clientHeight));
     this.draw();
   }

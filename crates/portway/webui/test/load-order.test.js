@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventStore } from "../static/js/ring.js";
+import { EventList } from "../static/js/views/dashboard.js";
 import { HistoryView } from "../static/js/views/history.js";
 import { UsageView } from "../static/js/views/usage.js";
 
@@ -102,4 +104,61 @@ test("a failed refresh cannot leave stale usage costs available", async () => {
   await view.load();
   assert.equal(view.table, null);
   assert.equal(view.error, "offline");
+});
+
+function eventList(read) {
+  const events = new EventStore();
+  const state = { events, follow: false, noOlder: false };
+  const list = Object.create(EventList.prototype);
+  const spacer = { style: { height: "100px" } };
+  let top = 10;
+  Object.assign(list, {
+    ctx: {
+      state,
+      api: { events: read },
+      invalidate() {},
+      toast() {},
+      expired() { state.expired = true; },
+    },
+    spacer,
+    rowHeight: () => 10,
+    // A browser clamps scrollTop to the current content height.
+    list: {
+      get scrollTop() { return top; },
+      set scrollTop(value) { top = Math.min(value, parseFloat(spacer.style.height) - 30); },
+    },
+  });
+  return list;
+}
+
+const rows = (first, count) => Array.from({ length: count }, (_, i) => ({ seq: first + i }));
+
+test("older pages preserve the viewport across live arrivals and filter changes", async () => {
+  const pending = deferred();
+  const list = eventList(() => pending.promise);
+  list.store.reset(rows(21, 10));
+  const reading = list.loadOlder();
+  list.store.push({ seq: 31 });
+  list.store.setFilter((event) => event.seq % 2 === 1);
+  pending.resolve({ events: rows(1, 20), oldest: 1 });
+  await reading;
+  assert.equal(list.list.scrollTop, 110, "only the ten visible prepended items shift the rows");
+  assert.equal(list.ctx.state.noOlder, true);
+});
+
+test("a new snapshot can page immediately and ignores the previous page or its 401", async () => {
+  for (const failed of [false, true]) {
+    const pending = deferred();
+    const list = eventList((before) => before === 21 ? pending.promise : { events: rows(32, 2), oldest: 31 });
+    list.store.reset(rows(21, 10));
+    const old = list.loadOlder();
+    list.store.reset(rows(34, 10));
+    await list.loadOlder();
+    if (failed) pending.reject(Object.assign(new Error("previous session"), { status: 401 }));
+    else pending.resolve({ events: rows(1, 20), oldest: 1 });
+    await old;
+    assert.equal(list.store.oldest, 32);
+    assert.equal(list.ctx.state.noOlder, false);
+    assert.equal(list.ctx.state.expired, undefined);
+  }
 });

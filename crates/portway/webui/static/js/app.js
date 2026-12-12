@@ -297,6 +297,14 @@ function applyTotals(frame) {
 }
 
 function applySnapshot(snapshot) {
+  // Event and flight numbers start over when the console process changes.
+  if (state.header.started_unix !== snapshot.header.started_unix) {
+    state.cursor = null;
+    state.follow = true;
+    state.detail = null;
+    state.unread = 0;
+    clearPendingNotification();
+  }
   state.header = snapshot.header;
   state.generation = snapshot.generation;
   applyTotals({ ...snapshot, uptime_s: snapshot.header.uptime_s });
@@ -442,6 +450,7 @@ function sendNotification() {
   pendingTrouble = null;
   if (!event || !document.hidden || !state.notify || state.unread === 0) return;
   lastNotified = Date.now();
+  const started = state.header.started_unix;
   const note = new Notification(`portway: ${state.unread} trouble event(s)`, {
     body: lineText(eventLine(event, new Set(ALL_COLUMNS))),
     tag: "portway-trouble",
@@ -449,7 +458,7 @@ function sendNotification() {
   note.onclick = () => {
     window.focus();
     go("dashboard");
-    ctx.openDetail({ type: "event", seq: event.seq });
+    if (started === state.header.started_unix) ctx.openDetail({ type: "event", seq: event.seq });
     note.close();
   };
 }
@@ -509,32 +518,6 @@ async function stopForwarder() {
       activeView.show(views[state.view]);
       resync();
     }
-  }
-}
-
-let loadingOlder = false;
-
-async function loadOlder() {
-  if (state.noOlder || loadingOlder) return;
-  loadingOlder = true;
-  $("#load-older").disabled = true;
-  try {
-    const beforeCount = state.events.filtered.length;
-    const answer = await api.events(state.events.oldest || undefined, 1000);
-    const added = state.events.prepend(answer.events);
-    const addedVisible = Math.max(0, state.events.filtered.length - beforeCount);
-    if (!state.follow && addedVisible > 0) {
-      list.setScroll(list.list.scrollTop + addedVisible * list.rowHeight());
-    }
-    state.noOlder = added === 0 || answer.events.length === 0 || (answer.events[0]?.seq ?? 0) <= answer.oldest;
-    toast(added ? `${added} older event(s)` : "nothing older is held", added ? "good" : "");
-    invalidate("events");
-  } catch (err) {
-    toast(err.message, "bad");
-    if (err.status === 401) expired();
-  } finally {
-    loadingOlder = false;
-    $("#load-older").disabled = state.noOlder;
   }
 }
 
@@ -599,7 +582,7 @@ function paletteCommands() {
     { name: "Type: sans", hint: "appearance", run: () => ctx.setLook("font", "sans") },
     { name: "Export filtered events as CSV", hint: "file", run: () => exportEvents("csv") },
     { name: "Export filtered events as JSON", hint: "file", run: () => exportEvents("json") },
-    { name: "Load older events", hint: "list", run: () => loadOlder() },
+    { name: "Load older events", hint: "list", run: () => list.loadOlder() },
     { name: "Follow the newest line", hint: "G", run: () => list.follow() },
     { name: "Jump to the oldest line", hint: "g", run: () => list.oldest() },
     { name: state.flightsOpen ? "Collapse the in-flight list" : "Expand the in-flight list", hint: "flights", run: () => toggleFlights() },
@@ -726,7 +709,7 @@ $("#columns-button").addEventListener("click", () => openColumns(ctx));
 $("#toggle-background").addEventListener("click", () => ctx.toggleBackground());
 $("#export-csv").addEventListener("click", () => exportEvents("csv"));
 $("#export-json").addEventListener("click", () => exportEvents("json"));
-$("#load-older").addEventListener("click", () => loadOlder());
+$("#load-older").addEventListener("click", () => list.loadOlder());
 $("#flights-toggle").addEventListener("click", () => toggleFlights());
 let queryTimer = 0;
 $("#query").addEventListener("input", (event) => {
