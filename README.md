@@ -205,13 +205,15 @@ curl -fsSL "https://github.com/rath/portway/releases/latest/download/portway-$ta
 install -m 755 "portway-$target/portway" ~/.local/bin/   # any directory on your PATH
 ```
 
-Or build from source: Rust 1.97 or later and a C build toolchain are required,
-on macOS or Linux. From the repository root:
+Or build from source with Cargo: Rust 1.97 or later and a C build toolchain
+are required, on macOS or Linux. This installs the published
+[crate](https://crates.io/crates/portway):
 
 ```sh
-cargo install --path crates/portway --locked
+cargo install portway --locked
 # Add --features tui, web, or tui,web for the terminal dashboard, the browser
-# console, or both.
+# console, or both. In a checkout, replace `portway` with
+# `--path crates/portway`.
 ```
 
 That installs `portway` in `~/.cargo/bin`, which must be on your `PATH`.
@@ -305,6 +307,10 @@ never bodies, credentials, cookies, or dictionary contents. See [operations](doc
 health checks, and the web console.
 
 ## Embed the core
+
+Add the library with `cargo add portway-core`
+([crates.io](https://crates.io/crates/portway-core),
+[API documentation](https://docs.rs/portway-core)).
 
 ```rust
 use portway_core::{Forwarder, ForwarderConfig};

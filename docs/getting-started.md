@@ -29,16 +29,19 @@ curl -fsSL "https://github.com/rath/portway/releases/latest/download/portway-$ta
 install -m 755 "portway-$target/portway" ~/.local/bin/   # any directory on your PATH
 ```
 
-To build from source instead, from the root of this checkout, choose one
-installation:
+To build from source instead, install the published
+[crate](https://crates.io/crates/portway) with Cargo. Choose one installation:
 
 ```sh
 # CLI, daemon control, recording, and reports:
-cargo install --path crates/portway --locked
+cargo install portway --locked
 
 # The same features, plus the terminal dashboard:
-cargo install --path crates/portway --locked --features tui
+cargo install portway --locked --features tui
 ```
+
+To build a checkout instead, run the same commands from its root with
+`--path crates/portway` in place of `portway`.
 
 Building needs Rust 1.97 or later and a C build toolchain on macOS or Linux. If your
 shell cannot find the installed command, add Cargo's bin directory to `PATH`
