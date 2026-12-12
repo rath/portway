@@ -47,9 +47,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=0d929ed1b77c">
-<script type="module" src="../main.js?v=98a5646ed405"></script>
-<script type="module" src="../install.js?v=bcb78c5d38f5"></script>
+<link rel="stylesheet" href="../style.css?v=8f91fb1acc0d">
+<script type="module" src="../main.js?v=0a3fd4fa9859"></script>
+<script type="module" src="../install.js?v=2f964b064091"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
 <body>
@@ -62,10 +62,10 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="主要リンク">
-      <a href="#how">仕組み</a>
       <a href="#screens">ダッシュボード</a>
+      <a href="#how">仕組み</a>
       <a href="#try">はじめに</a>
-      <a href="https://github.com/rath/portway/tree/main/docs">ドキュメント</a>
+      <a href="https://github.com/rath/portway/tree/main/docs">ガイド</a>
       <a href="https://github.com/rath/portway">GitHub</a>
     </nav>
     <details class="lang">
@@ -104,7 +104,7 @@
       </div>
       <p class="install-note">macOS Apple シリコン · Linux x86_64 / ARM64</p>
       <p class="install-links">
-        <a href="#try">Portway を設定<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
+        <a href="#try">設定する<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
         <a class="demo" data-demo href="../video/ja.mp4">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.5"/><path d="M8 6.4V14l6-3.8z" fill="currentColor" stroke="none"/></svg>
           デモを見る <span>0:21</span>
@@ -179,15 +179,32 @@
   </div>
 </section>
 
+<section class="chapter" id="how" aria-labelledby="how-title">
+  <h2 id="how-title">送信量が減る区間</h2>
+  <div>
+    <p>エージェントの近くでセンダーを、低速な回線の先にある信頼できるホストでレシーバーを動かします。両端が以前のリクエストをメモリに保持します。センダーはこれを辞書にして次のリクエストを圧縮し、レシーバーは元に戻してから API に転送します。</p>
+    <p class="aside">コードやツールの出力を繰り返し送る長い会話で特に効果があります。短い単発のリクエストでは再利用できる部分がほとんどありません。</p>
+  </div>
+  <figure class="hops" aria-labelledby="hops-cap">
+    <ol class="hop-list">
+      <li class="node"><span class="node-name">エージェント</span><span class="node-sub">Claude Code, Codex</span></li>
+      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">localhost</span></li>
+      <li class="node"><span class="node-name">portway</span><span class="node-sub">センダー、127.0.0.1:8787</span></li>
+      <li class="link slow"><span class="bytes">1,054&nbsp;B</span><span class="link-sub">低速な区間</span></li>
+      <li class="node"><span class="node-name">portway receive</span><span class="node-sub">自分で管理するホスト</span></li>
+      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">API へ</span></li>
+      <li class="node"><span class="node-name">サービス</span><span class="node-sub">モデルサーバー、ゲートウェイ、あるいはプロバイダーの API</span></li>
+    </ol>
+    <figcaption id="hops-cap">ベンチマークの 2 ターン目。低速な区間を通るのは 1,054 バイトで、レシーバーが元の 268,145 バイトを復元します。</figcaption>
+  </figure>
+</section>
+
 <section class="chapter" id="try" aria-labelledby="try-title">
-  <h2 id="try-title">インストールして、エージェントを接続</h2>
-  <p>Homebrew のパッケージにはターミナルダッシュボードとブラウザーコンソールも含まれており、Rust ツールチェーンは不要です。</p>
-
-  <p>対話形式で設定するなら、<a href="https://github.com/rath/portway/blob/main/docs/plugins.md">Codex・Claude Code 用の Portway プラグイン</a>がクライアントの設定と接続確認を支援します。Homebrew またはリリースバイナリで Portway 0.2.5 以降をインストール、または更新してください。ソースからのビルドは不要です。プラグインが追加するのは setup と doctor のスキルだけで、通信経路は変えません。設定後、Codex は <code>codex -p portway</code> で起動したときだけ Portway を経由します。Claude Code は setup がユーザー設定に書き込むため、新しく開くすべてのセッションが Portway を経由します。</p>
-
+  <h2 id="try-title">エージェントを接続する</h2>
+  <p>まずはローカルでダッシュボードにリクエストが表示されるか確認しましょう。この設定ではプロバイダーに直接接続します。圧縮するには<a href="#receiver">レシーバーを追加</a>してください。</p>
   <ol class="steps">
     <li>
-      <p><strong>Portway をインストールします。</strong>macOS Apple シリコンと Linux x86_64 / ARM64（glibc 2.28 以降）に対応しています。</p>
+      <h3>Portway をインストール</h3>
       <div class="command-block" data-install>
         <div class="install-command">
           <code>brew install rath/tap/portway</code>
@@ -198,117 +215,117 @@
         </div>
         <p class="copy-status sr-only" role="status"></p>
       </div>
+      <p class="aside">macOS Apple silicon · Linux x86_64 / ARM64 (glibc 2.28+)</p>
       <p id="install-options">Homebrew を使わない場合は、<a href="https://github.com/rath/portway/releases/latest">リリースバイナリ</a>をダウンロードするか、<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">ソースからビルド</a>できます。Rust と C ツールチェーンが必要なのはソースからのビルドだけです。</p>
     </li>
     <li>
-      <p><strong>API のマウント設定を <code>portway.toml</code> に保存します。</strong>次にブラウザーコンソールとともに起動します：</p>
-<pre class="shell" tabindex="0"><code># portway.toml
-host = "127.0.0.1"
-port = 8787
-
-[upstreams]
-anthropic = "https://api.anthropic.com"
-codex = "https://chatgpt.com/backend-api/codex"</code></pre>
-<pre class="shell" tabindex="0"><code>portway --config ./portway.toml --web</code></pre>
+      <h3>クライアントを 1 つ選択</h3>
+      <p>先にクライアントにログインしてください。下のコマンドで変更予定のファイルを確認できます。末尾に <code>--apply</code> を付けて再実行すると、既存のファイルをバックアップして設定を保存します。</p>
+      <details>
+        <summary>Codex</summary>
+        <p>ChatGPT アカウントでログインします。Portway プロファイルが作成または更新されます。<code>codex -p portway</code> でこのプロファイルを使い、通常の <code>codex</code> では従来の設定を使えます。</p>
+        <pre class="shell" tabindex="0"><code>portway setup --client codex --local</code></pre>
+      </details>
+      <details>
+        <summary>Claude Code</summary>
+        <p>ユーザー設定に <code>ANTHROPIC_BASE_URL</code> を書き込みます。設定が上書きされない限り、全プロジェクトの新しい <code>claude</code> セッションに適用されます。解除するにはこの項目を削除します。</p>
+        <pre class="shell" tabindex="0"><code>portway setup --client claude --local</code></pre>
+      </details>
     </li>
     <li>
-      <p><strong>別のターミナルで Claude Code を接続します。</strong> まず Claude Code をインストールし、通常どおりログインします。Portway を起動したまま、次のコマンドで今回の起動に適用します：</p>
-<pre class="shell" tabindex="0"><code>env ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic claude</code></pre>
-    </li>
-    <li>
-      <p><strong>専用のプロファイルで Codex を接続します。</strong> まず Codex をインストールし、<code>codex login</code> で ChatGPT にログインします。次の内容を <code>~/.codex/portway.config.toml</code> に保存します。<code>CODEX_HOME</code> を設定している場合は、そのディレクトリに保存します：</p>
-<pre class="shell" tabindex="0"><code>model_provider = "portway"
-
-[model_providers.portway]
-name = "portway"
-base_url = "http://127.0.0.1:8787/codex"
-requires_openai_auth = true
-wire_api = "responses"</code></pre>
-      <p>次に、プロジェクトのディレクトリで実行します：</p>
-<pre class="shell" tabindex="0"><code>codex -p portway</code></pre>
-      <p>プロファイルは普段のモデルと設定を引き継ぎます。通常のプロバイダーを使うには <code>codex</code> だけを実行します。両 CLI とも既存の認証情報を使い、Portway 専用の API キーは不要です。どちらのマウント URL にも <code>/v1</code> を付けないでください。</p>
-    </li>
-    <li>
-      <p><strong>最初のリクエストを確認します。</strong> CLI で短いメッセージを送り、応答が返り、Portway のログまたはブラウザーコンソールにリクエストが表示されることを確認します。このプロバイダーへの直接接続ではデルタ圧縮は行われません。すでにリモートの Portway サーバーを使っている場合は、クライアント設定の <code>127.0.0.1:8787</code> を接続可能なサーバーのアドレスに置き換えてください。</p>
-      <p><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">永続設定・API キーの利用・トラブルシューティング</a></p>
-    </li>
-    <li>
-      <p><strong>デルタ圧縮を使うにはレシーバーを追加します。</strong>サービスの手前にあるゲートウェイの後ろで <code>portway receive</code> を動かし、センダーをそのゲートウェイに向けます。<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#add-a-compression-receiver">レシーバーの設定</a>に手順があります。</p>
+      <h3>最初のリクエストを確認</h3>
+      <p>設定後に表示される起動コマンドの末尾に <code>--web</code> を付け、別のターミナルで実行します。起動したまま上で選んだクライアントからメッセージを送り、ウェブコンソールの Events に表示されることを確認します。</p>
+      <p><a href="https://github.com/rath/portway/blob/main/docs/plugins.md">プラグインで設定</a> · <a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">手動設定</a></p>
     </li>
   </ol>
-
-  <p>同じリポジトリには、埋め込み可能な Rust ライブラリ <code>portway-core</code> と、デーモンモード、レポート、ターミナルダッシュボード、ブラウザーコンソールを備えた CLI が入っています。リクエストのメタデータだけを SQLite に記録し、ボディ、認証情報、辞書の中身は決して記録しません。</p>
-
-  <ul class="docs">
-    <li><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">Claude Code と Codex</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/getting-started.md">はじめに</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/faq.md">よくある質問</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/configuration.md">設定</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">運用</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">プロトコル</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">セキュリティ</a></li>
-  </ul>
 </section>
 
-<section class="chapter" id="how" aria-labelledby="problem-title">
-  <h2 id="problem-title">40 ターン目は、39 ターン目に 4 キロバイトを足したもの</h2>
-  <p>コーディングエージェントはサーバーに状態を持ちません。もう一歩進むために、システムプロンプトとこれまでのすべてのメッセージ、すべてのツール結果をもう一度送り、そのあとに新しく増えた数キロバイトを付け足します。どのリクエストも、直前のリクエストをほとんどそのまま写したものです。</p>
-
-  <figure class="strips" aria-labelledby="strips-cap">
-    <figcaption id="strips-cap">各リクエストが実際に運ぶもの。縮尺どおりに描いています。明るい端が、それ以前のどのリクエストにもなかった部分です。</figcaption>
-    <ol class="strip-list">
-      <li><span class="t">1 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:0.00%"></span><span class="new" style="width:61.40%"></span></span><span class="n">263,966&nbsp;B</span></li>
-      <li><span class="t">2 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:61.40%"></span><span class="new" style="width:0.97%"></span></span><span class="n">268,145&nbsp;B</span></li>
-      <li><span class="t">3 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:62.37%"></span><span class="new" style="width:1.03%"></span></span><span class="n">272,556&nbsp;B</span></li>
-      <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
-      <li><span class="t">20 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:79.21%"></span><span class="new" style="width:0.97%"></span></span><span class="n">344,723&nbsp;B</span></li>
-      <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
-      <li><span class="t">39 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:98.00%"></span><span class="new" style="width:1.03%"></span></span><span class="n">425,707&nbsp;B</span></li>
-      <li><span class="t">40 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:99.02%"></span><span class="new" style="width:0.98%"></span></span><span class="n">429,900&nbsp;B</span></li>
-    </ol>
-  </figure>
-
-  <p>つまりセッションのアップロード量は、長さの二乗に比例して増えていきます。アップロードが待ち時間や費用に直結する環境では、すぐに効いてきます：</p>
-  <ul class="fit">
-    <li>別リージョンの自前モデルサーバーや、自分で運用するゲートウェイ、</li>
-    <li>1 ターンごとに VPN や SSH を経由するリモート開発マシン、</li>
-    <li>低速・共有・従量制の回線につながったノート PC。</li>
-  </ul>
-  <p class="aside">短い単発のリクエストではほとんど得るものがありません。基準にできる先行リクエストがないからです。</p>
+<section class="chapter" id="receiver" aria-labelledby="receiver-title">
+  <h2 id="receiver-title">圧縮を有効にする</h2>
+  <div>
+    <p>信頼できるリモートホストで、TLS と認証を処理するゲートウェイの背後に <code>portway receive</code> を置きます。ローカルのセンダーには同じマウント名でゲートウェイの URL を設定します。レシーバーは本文と認証情報を受け取ります。</p>
+    <p>同じ会話で何度か送信し、センダーの統計で <code>dict_hits</code> が増えれば、辞書が再利用されています。</p>
+    <p><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md#across-the-network">両端の設定例</a> · <a href="https://github.com/rath/portway/blob/main/docs/operations.md#check-compression">圧縮の確認方法</a></p>
+  </div>
 </section>
 
-<section class="chapter" aria-labelledby="how-title">
-  <h2 id="how-title">直前のターンが辞書になる</h2>
-  <p>Portway は 2 か所で動きます。エージェントの隣の<em>センダー</em>と、呼び出し先のサービスの手前の<em>レシーバー</em>です。どちらも、最後に合意したリクエストボディを保持します。センダーはそれを基準に次のリクエストを圧縮し、レシーバーはサービスが 1 バイトでも見る前に元に戻します。</p>
+<section class="chapter" aria-labelledby="limits-title">
+  <h2 id="limits-title">技術的な詳細</h2>
+  <div class="questions">
+    <details>
+      <summary id="problem-title">どんなリクエストに向いていますか？</summary>
+      <p>エージェントが会話全体を毎回送ると、同じコードが何十回も回線を通ります。40 ターンのテストで前回から増えた分を明るい色で示します。</p>
+      <figure class="strips" aria-labelledby="strips-cap">
+        <figcaption id="strips-cap">ターンごとの本文サイズ</figcaption>
+        <ol class="strip-list">
+          <li><span class="t">1 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:0.00%"></span><span class="new" style="width:61.40%"></span></span><span class="n">263,966&nbsp;B</span></li>
+          <li><span class="t">2 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:61.40%"></span><span class="new" style="width:0.97%"></span></span><span class="n">268,145&nbsp;B</span></li>
+          <li><span class="t">3 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:62.37%"></span><span class="new" style="width:1.03%"></span></span><span class="n">272,556&nbsp;B</span></li>
+          <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
+          <li><span class="t">20 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:79.21%"></span><span class="new" style="width:0.97%"></span></span><span class="n">344,723&nbsp;B</span></li>
+          <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
+          <li><span class="t">39 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:98.00%"></span><span class="new" style="width:1.03%"></span></span><span class="n">425,707&nbsp;B</span></li>
+          <li><span class="t">40 ターン</span><span class="bar" aria-hidden="true"><span class="old" style="width:99.02%"></span><span class="new" style="width:0.98%"></span></span><span class="n">429,900&nbsp;B</span></li>
+        </ol>
+      </figure>
+    </details>
+    <details>
+      <summary id="measured-title">ベンチマークを再現するには？</summary>
+      <p>リポジトリでビルド後、最初のテストでページ上部のグラフを、次のテストで下表の最終行を再現できます。復元した各ボディの SHA-256 を元の値と照合します。</p>
+      <pre class="shell" tabindex="0"><code>cargo build --release --locked
+python3 scripts/bench.py --turns 40 --context-kb 256
+python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="measured-cap">
+        <table>
+          <caption id="measured-cap">2〜20 ターン目の平均リクエストサイズ（バイト）</caption>
+          <thead>
+            <tr>
+              <th scope="col">1 ターン目のコンテキスト</th>
+              <th scope="col">非圧縮</th>
+              <th scope="col">zstd のみ</th>
+              <th scope="col">Portway</th>
+              <th scope="col">20 ターンでの削減</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">128 KiB</th><td>175,405</td><td>41,962</td><td class="w">1,102</td><td>98.5%</td></tr>
+            <tr><th scope="row">256 KiB</th><td>306,503</td><td>69,608</td><td class="w">1,057</td><td>98.7%</td></tr>
+            <tr><th scope="row">512 KiB</th><td>570,438</td><td>122,089</td><td class="w">1,034</td><td>98.8%</td></tr>
+            <tr><th scope="row">1 MiB</th><td>1,094,276</td><td>222,937</td><td class="w">1,049</td><td>98.9%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="aside">削減率は辞書を作る初回を含む 20 ターン全体を非圧縮時と比較した値です。実際の効果は重複する内容の量によって変わります。</p>
+    </details>
+    <details>
+      <summary>どのデータが保存されますか？</summary>
+      <p>辞書は認証情報ごとにメモリ上で分離され、再起動で消えます。デフォルトで辞書の対象となる本文は 32 KiB 以上です。SQLite に記録するのはリクエストのメタデータで、本文・辞書・認証情報は含まれません。</p>
+    </details>
+    <details>
+      <summary>対応する通信方式は？</summary>
+      <p>HTTP/1.1 で受け付け、HTTPS の転送先にも接続できます。リクエストは設定した上限（既定 256 MiB）までバッファに保持し、応答はストリーミングします。受信側の TLS はゲートウェイで処理します。HTTP/2、CONNECT、WebSocket は非対応です。</p>
+    </details>
+    <details>
+      <summary id="fail-title">センダーが再送する条件は？</summary>
+      <p>転送前にレシーバーが辞書の欠落（412）や辞書フレームの拒否（400、415）を明示した場合、センダーは通常の zstd または非圧縮で再送できます。通常の zstd も拒否マーカー付きの 415 なら最後に非圧縮で試します。ステータスコードだけでは再送しません。任意のオリジン向け圧縮には別の規則があります。</p>
+      <p><a href="https://github.com/rath/portway/blob/main/docs/protocol.md#errors-and-replay">再送の条件</a></p>
+    </details>
+    <details>
+      <summary>辞書の仕組みは？</summary>
+      <ol class="steps">
+        <li>
+          <p><strong>1 ターン目が辞書の元になります。</strong>zstd で圧縮され、<code>X-Dict-Store: 1</code> とともに送られます。レシーバーはそれを解いて先へ渡し、ボディを取っておきます。</p>
+        </li>
+        <li>
+          <p><strong>レシーバーは、何を取っておいたかを知らせます。</strong>応答には、実際に保存したバイト列の SHA-256 を載せた <code>X-Dict-Stored</code> が付きます。センダーはそのハッシュが自分の複製と一致したときにだけ、そのボディを基準として使います。</p>
+        </li>
+        <li>
+          <p><strong>2 ターン目は 1 ターン目をハッシュで指定します。</strong>DCZ として送られます。辞書の SHA-256 を載せた 40 バイトのヘッダーに続けて、その辞書を基準に圧縮され、内容チェックサムで終わる zstd フレームが並びます。センダーはルートごとに確認済みのボディを最大 8 つ保持します。2 MiB 未満では先頭からの一致が最も長いものを選びます。2 MiB 以上ではボディ全体のブロックを比較し、新しいボディの 3 分の 1 以上が一致すると辞書の保存を要求します。</p>
+        </li>
+      </ol>
 
-  <figure class="hops" aria-labelledby="hops-cap">
-    <ol class="hop-list">
-      <li class="node"><span class="node-name">エージェント</span><span class="node-sub">Claude Code、Codex、base URL を設定できる任意のクライアント</span></li>
-      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">localhost</span></li>
-      <li class="node"><span class="node-name">portway</span><span class="node-sub">センダー、127.0.0.1:8787</span></li>
-      <li class="link slow"><span class="bytes">1,054&nbsp;B</span><span class="link-sub">低速な区間</span></li>
-      <li class="node"><span class="node-name">portway receive</span><span class="node-sub">自分で管理するホスト</span></li>
-      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">同じデータセンター</span></li>
-      <li class="node"><span class="node-name">サービス</span><span class="node-sub">モデルサーバー、ゲートウェイ、あるいはプロバイダーの API</span></li>
-    </ol>
-    <figcaption id="hops-cap">上のセッションの 2 ターン目です。モデルが受け取るのは、エージェントが送ったのと同じバイト列です。差分を運ぶのは真ん中の区間だけです。</figcaption>
-  </figure>
-
-  <h3>両端が基準を揃えるまで</h3>
-  <ol class="steps">
-    <li>
-      <p><strong>1 ターン目が辞書の元になります。</strong>zstd で圧縮され、<code>X-Dict-Store: 1</code> とともに送られます。レシーバーはそれを解いて先へ渡し、ボディを取っておきます。</p>
-    </li>
-    <li>
-      <p><strong>レシーバーは、何を取っておいたかを知らせます。</strong>応答には、実際に保存したバイト列の SHA-256 を載せた <code>X-Dict-Stored</code> が付きます。センダーはそのハッシュが自分の複製と一致したときにだけ、そのボディを基準として使います。</p>
-    </li>
-    <li>
-      <p><strong>2 ターン目は 1 ターン目をハッシュで指定します。</strong>DCZ として送られます。辞書の SHA-256 を載せた 40 バイトのヘッダーに続けて、その辞書を基準に圧縮され、内容チェックサムで終わる zstd フレームが並びます。センダーはルートごとに確認済みのボディを最大 8 つ保持します。2 MiB 未満では先頭からの一致が最も長いものを選びます。2 MiB 以上ではボディ全体のブロックを比較し、新しいボディの 3 分の 1 以上が一致すると辞書の保存を要求します。</p>
-    </li>
-  </ol>
-
-  <figure class="rfc" aria-labelledby="rfc-cap">
-<pre tabindex="0" aria-describedby="rfc-cap"><span class="ruler"> 0                   1                   2                   3
+      <figure class="rfc" aria-labelledby="rfc-cap">
+        <pre tabindex="0" aria-describedby="rfc-cap"><span class="ruler"> 0                   1                   2                   3
  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1</span>
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |     <b>0x5E</b>      |     <b>0x2A</b>      |     <b>0x4D</b>      |     <b>0x18</b>      |
@@ -323,82 +340,19 @@ wire_api = "responses"</code></pre>
 +         <i>zstd frame compressed against the dictionary,</i>         +
 |         <i>ending in a content checksum</i>                          |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+</pre>
-    <figcaption id="rfc-cap">DCZ のリクエストボディ。<a href="https://www.rfc-editor.org/rfc/rfc9842.html#section-5">RFC 9842 の 5 節</a>に基づきます。最初の 8 バイトは zstd のスキップ可能フレームのシグネチャです。対応機能の通知、保存の確認、再試行のマーカーは Portway 独自のもので、<a href="https://github.com/rath/portway/blob/main/docs/protocol.md">プロトコル</a>文書にまとめてあります。</figcaption>
-  </figure>
-</section>
-
-<section class="chapter" aria-labelledby="fail-title">
-  <h2 id="fail-title">基準が消えたときは、一段ずつ降ります</h2>
-  <p>レシーバーが再起動する、古いボディを追い出す、あるいは初めて見るセンダーと出会うことがあります。どれもリクエストを失敗させません。レシーバーは復元できないものを、アプリケーションが動き出す<em>前に</em>拒み、拒否のマーカーを残します。センダーは圧縮を弱めてやり直します。</p>
-
-  <ol class="ladder">
-    <li>
-      <span class="rung">保存されたボディを基準にした DCZ</span>
-      <span class="why"><code class="status">412</code>（辞書が消えた）、<code class="status">400</code>・<code class="status">415</code>（フレームが拒まれた）なら降ります</span>
-    </li>
-    <li>
-      <span class="rung">辞書なしの素の zstd</span>
-      <span class="why"><code class="status">415</code>（エンコーディングが拒まれた）なら降ります</span>
-    </li>
-    <li>
-      <span class="rung">非圧縮、エージェントが送ったそのまま</span>
-      <span class="why">常に受け付けられます</span>
-    </li>
-  </ol>
-
-  <p>リクエストは最大 3 回送られます。Portway が再送するのは、レシーバーのマーカーが付いた拒否だけです。レシーバーはそのマーカーをアプリケーションの応答から取り除くので、アプリケーションが再送を引き起こすことはなく、同じリクエストが 2 度実行されることもありません。アプリケーションのエラーはそのままエージェントへ返ります。</p>
-</section>
-
-<section class="chapter" aria-labelledby="measured-title">
-  <h2 id="measured-title">1 ターンのコストは、そのターンが増やした分だけ</h2>
-  <p>同じベンチマークを 4 つのコンテキストサイズで、それぞれ 20 ターンずつ。素の zstd は各リクエストをおよそ 5 分の 1 に縮め、直前のターンの辞書はコンテキストの大きさにかかわらず、およそ 1 キロバイトを残します。</p>
-
-  <div class="table-wrap" tabindex="0" role="region" aria-labelledby="measured-cap">
-    <table>
-      <caption id="measured-cap">最初のターンを除いた、1 ターンあたりの回線上のバイト数</caption>
-      <thead>
-        <tr>
-          <th scope="col">1 ターン目のコンテキスト</th>
-          <th scope="col">非圧縮</th>
-          <th scope="col">zstd のみ</th>
-          <th scope="col">Portway</th>
-          <th scope="col">20 ターンでの削減</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row">128 KiB</th><td>175,405</td><td>41,962</td><td class="w">1,104</td><td>98.5%</td></tr>
-        <tr><th scope="row">256 KiB</th><td>306,503</td><td>69,608</td><td class="w">1,058</td><td>98.7%</td></tr>
-        <tr><th scope="row">512 KiB</th><td>570,438</td><td>122,089</td><td class="w">1,034</td><td>98.8%</td></tr>
-        <tr><th scope="row">1 MiB</th><td>1,094,276</td><td>222,937</td><td class="w">1,048</td><td>98.9%</td></tr>
-      </tbody>
-    </table>
+        <figcaption id="rfc-cap">DCZ のリクエストボディ。<a href="https://www.rfc-editor.org/rfc/rfc9842.html#section-5">RFC 9842 の 5 節</a>に基づきます。最初の 8 バイトは zstd のスキップ可能フレームのシグネチャです。対応機能の通知、保存の確認、再試行のマーカーは Portway 独自のもので、<a href="https://github.com/rath/portway/blob/main/docs/protocol.md">プロトコル</a>文書にまとめてあります。</figcaption>
+      </figure>
+    </details>
   </div>
-  <p class="aside">最後の列は、辞書の元にするためにコンテキスト全体を運ぶ最初のリクエストを含みます。合成テキストは、素の zstd が Portway 自身のソースに対して発揮するのと同程度の削減率になるよう調整してあります。どの実行もバイト単位で再現でき、復元されたボディは送信時の SHA-256 と照合されます。</p>
-
-<pre class="shell" tabindex="0"><code>cargo build --release --locked
-python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
-</section>
-
-<section class="chapter" aria-labelledby="limits-title">
-  <h2 id="limits-title">やらないこと</h2>
-  <dl class="limits">
-    <div>
-      <dt>節約するのはバイト数であり、トークンではありません。</dt>
-      <dd>モデルが受け取るリクエストは同じで、課金されるトークンも同じです。プロバイダーのプロンプトキャッシュは繰り返される接頭辞を処理する費用を削り、Portway はそれを送る費用を削ります。両方をお使いください。</dd>
-    </div>
-    <div>
-      <dt>レシーバーが必要です。</dt>
-      <dd>プロトコルに対応していることを通知しない API に直接向けた場合、センダーはリクエストを圧縮せずそのまま転送します。レシーバーは <code>portway receive</code> か、このプロトコルを実装した任意のサーバーです。</dd>
-    </div>
-    <div>
-      <dt>再起動すると忘れます。</dt>
-      <dd>辞書は両端のメモリにしか存在せず、認証情報ごとに分かれています。既定では 32&nbsp;KiB 未満のボディが辞書になることはありません。</dd>
-    </div>
-    <div>
-      <dt>使うのは素の HTTP/1.1 だけです。</dt>
-      <dd>WebSocket も CONNECT も HTTP/2 も受信側 TLS もありません。TLS と認証は手前のゲートウェイに任せてください。リクエストは設定可能な 256&nbsp;MiB までバッファリングし、応答はストリーミングします。</dd>
-    </div>
-  </dl>
+  <ul class="docs">
+    <li><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">Claude Code と Codex</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/getting-started.md">はじめに</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/faq.md">よくある質問</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/configuration.md">設定</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">運用</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">プロトコル</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">セキュリティ</a></li>
+  </ul>
 </section>
 
 </main>
@@ -413,7 +367,7 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
   </div>
   <video playsinline controls preload="none" aria-describedby="video-description" hidden></video>
   <p class="sr-only" id="video-description">音楽のみです。最初のリクエストを辞書にして 2 回目の 268,145 バイトを 1,054 バイトに圧縮し、受信側で元に戻します。40 ターンの模擬会話で 13.2 MiB を 99 KiB に圧縮しました。</p>
-  <div class="magnified" tabindex="0" hidden><img alt=""></div>
+  <div class="magnified" tabindex="0" hidden></div>
 </dialog>
 
 <footer class="colophon">

@@ -18,13 +18,18 @@ for (const block of document.querySelectorAll("[data-install]")) {
     copying = true;
     clearTimeout(resetTimer);
     button.setAttribute("aria-busy", "true");
+    button.removeAttribute("data-copied");
     status.textContent = "";
     status.classList.add("sr-only");
     try {
       await navigator.clipboard.writeText(code.textContent.trim());
       label.textContent = S.copied;
+      button.setAttribute("data-copied", "");
       status.textContent = S.copySuccess;
-      resetTimer = setTimeout(() => { label.textContent = originalLabel; }, 2000);
+      resetTimer = setTimeout(() => {
+        label.textContent = originalLabel;
+        button.removeAttribute("data-copied");
+      }, 2000);
     } catch {
       const selection = window.getSelection();
       const range = document.createRange();

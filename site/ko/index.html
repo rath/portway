@@ -47,9 +47,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=0d929ed1b77c">
-<script type="module" src="../main.js?v=98a5646ed405"></script>
-<script type="module" src="../install.js?v=bcb78c5d38f5"></script>
+<link rel="stylesheet" href="../style.css?v=8f91fb1acc0d">
+<script type="module" src="../main.js?v=0a3fd4fa9859"></script>
+<script type="module" src="../install.js?v=2f964b064091"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
 <body>
@@ -62,8 +62,8 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="주요 링크">
-      <a href="#how">작동 원리</a>
       <a href="#screens">대시보드</a>
+      <a href="#how">작동 원리</a>
       <a href="#try">시작하기</a>
       <a href="https://github.com/rath/portway/tree/main/docs">문서</a>
       <a href="https://github.com/rath/portway">GitHub</a>
@@ -180,15 +180,32 @@
   </div>
 </section>
 
+<section class="chapter" id="how" aria-labelledby="how-title">
+  <h2 id="how-title">전송량이 줄어드는 구간</h2>
+  <div>
+    <p>에이전트 옆에 송신기를 두고, 느린 네트워크 구간 건너편의 신뢰할 수 있는 서버에 수신기를 둡니다. 양쪽은 이전 요청을 메모리에 보관합니다. 송신기가 이 요청을 사전으로 삼아 다음 요청을 압축하면 수신기가 원본을 복원해 API로 전달합니다.</p>
+    <p class="aside">코드와 도구 실행 결과를 반복해서 보내는 긴 대화일수록 효과가 큽니다. 짧은 단발성 요청은 재사용할 내용이 적습니다.</p>
+  </div>
+  <figure class="hops" aria-labelledby="hops-cap">
+    <ol class="hop-list">
+      <li class="node"><span class="node-name">에이전트</span><span class="node-sub">Claude Code, Codex</span></li>
+      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">localhost</span></li>
+      <li class="node"><span class="node-name">portway</span><span class="node-sub">송신기, 127.0.0.1:8787</span></li>
+      <li class="link slow"><span class="bytes">1,054&nbsp;B</span><span class="link-sub">느린 구간</span></li>
+      <li class="node"><span class="node-name">portway receive</span><span class="node-sub">직접 관리하는 호스트</span></li>
+      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">API로 전송</span></li>
+      <li class="node"><span class="node-name">서비스</span><span class="node-sub">모델 서버, 게이트웨이 또는 프로바이더 API</span></li>
+    </ol>
+    <figcaption id="hops-cap">벤치마크 2턴에서 느린 구간을 지난 데이터는 1,054바이트입니다. 수신기는 원본 268,145바이트를 모두 복원했습니다.</figcaption>
+  </figure>
+</section>
+
 <section class="chapter" id="try" aria-labelledby="try-title">
-  <h2 id="try-title"><span>설치하고 에이전트를</span> <span>연결하세요</span></h2>
-  <p>Homebrew 패키지에는 터미널 대시보드와 브라우저 콘솔까지 들어 있어 Rust 툴체인이 필요 없습니다.</p>
-
-  <p>설정을 도와주는 안내가 필요하다면 <a href="https://github.com/rath/portway/blob/main/docs/plugins.md">Codex·Claude Code용 Portway 플러그인</a>을 사용할 수 있습니다. 클라이언트 설정과 연결 확인을 도와줍니다. Homebrew나 릴리스 다운로드로 Portway 0.2.5 이상을 설치하거나 업데이트하면 되며, 소스 빌드는 필요 없습니다. 플러그인은 setup과 doctor 스킬만 추가할 뿐, 트래픽 경로를 바꾸지 않습니다. 설정을 마친 뒤 Codex는 <code>codex -p portway</code>로 실행할 때만 Portway를 거치고, Claude Code는 setup이 사용자 설정에 기록하므로 새로 여는 모든 세션이 Portway를 거칩니다.</p>
-
+  <h2 id="try-title">에이전트 연결하기</h2>
+  <p>먼저 로컬에서 요청이 대시보드에 표시되는지 확인하세요. 이 설정은 API에 직접 연결합니다. 업로드를 압축하려면 <a href="#receiver">수신기를 추가하세요</a>.</p>
   <ol class="steps">
     <li>
-      <p><strong>Portway를 설치합니다.</strong> macOS Apple silicon과 Linux x86_64 / ARM64(glibc 2.28 이상)를 지원합니다.</p>
+      <h3>Portway 설치</h3>
       <div class="command-block" data-install>
         <div class="install-command">
           <code>brew install rath/tap/portway</code>
@@ -199,138 +216,125 @@
         </div>
         <p class="copy-status sr-only" role="status"></p>
       </div>
+      <p class="aside">macOS Apple silicon · Linux x86_64 / ARM64 (glibc 2.28+)</p>
       <p id="install-options">Homebrew를 쓰지 않는다면 <a href="https://github.com/rath/portway/releases/latest">릴리스 바이너리</a>를 받거나 <a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">소스에서 빌드</a>할 수 있습니다. Rust와 C 툴체인은 소스 빌드에만 필요합니다.</p>
     </li>
     <li>
-      <p><strong>API 마운트 설정을 <code>portway.toml</code>로 저장합니다.</strong> 그런 다음 브라우저 콘솔과 함께 실행합니다:</p>
-<pre class="shell" tabindex="0"><code># portway.toml
-host = "127.0.0.1"
-port = 8787
-
-[upstreams]
-anthropic = "https://api.anthropic.com"
-codex = "https://chatgpt.com/backend-api/codex"</code></pre>
-<pre class="shell" tabindex="0"><code>portway --config ./portway.toml --web</code></pre>
+      <h3>클라이언트 하나 선택</h3>
+      <p>먼저 클라이언트에 로그인하세요. 아래 명령을 실행하면 변경할 파일이 표시됩니다. 변경 내용을 확인한 뒤 명령 끝에 <code>--apply</code>를 붙여 다시 실행하면 기존 파일을 백업하고 설정을 저장합니다.</p>
+      <details>
+        <summary>Codex</summary>
+        <p>ChatGPT 계정으로 로그인하세요. 설정을 적용하면 Portway 프로필이 생성되거나 갱신됩니다. <code>codex -p portway</code>로 실행할 때 이 프로필을 사용하고, <code>codex</code>로 실행하면 기존 설정을 유지합니다.</p>
+        <pre class="shell" tabindex="0"><code>portway setup --client codex --local</code></pre>
+      </details>
+      <details>
+        <summary>Claude Code</summary>
+        <p>사용자 설정에 <code>ANTHROPIC_BASE_URL</code>을 기록합니다. 별도 설정이 없으면 모든 프로젝트에서 새로 여는 <code>claude</code> 세션에 적용됩니다. 연결을 해제하려면 이 항목을 삭제하세요.</p>
+        <pre class="shell" tabindex="0"><code>portway setup --client claude --local</code></pre>
+      </details>
     </li>
     <li>
-      <p><strong>두 번째 터미널에서 Claude Code를 연결합니다.</strong> 먼저 Claude Code를 설치하고 평소처럼 로그인합니다. Portway를 실행해 둔 채 다음 명령으로 이번 실행에 적용합니다:</p>
-<pre class="shell" tabindex="0"><code>env ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic claude</code></pre>
-    </li>
-    <li>
-      <p><strong>별도 프로필로 Codex를 연결합니다.</strong> 먼저 Codex를 설치하고 <code>codex login</code>으로 ChatGPT에 로그인합니다. 다음 내용을 <code>~/.codex/portway.config.toml</code>로 저장합니다. <code>CODEX_HOME</code>을 지정했다면 그 디렉터리에 저장합니다:</p>
-<pre class="shell" tabindex="0"><code>model_provider = "portway"
-
-[model_providers.portway]
-name = "portway"
-base_url = "http://127.0.0.1:8787/codex"
-requires_openai_auth = true
-wire_api = "responses"</code></pre>
-      <p>그런 다음 프로젝트 디렉터리에서 실행합니다:</p>
-<pre class="shell" tabindex="0"><code>codex -p portway</code></pre>
-      <p>프로필은 평소 모델과 환경설정을 상속합니다. 기존 프로바이더로 실행하려면 <code>codex</code>만 입력합니다. 두 CLI 모두 기존 인증 정보를 사용하며 Portway 전용 API 키는 필요 없습니다. 두 마운트 URL 뒤에 <code>/v1</code>을 붙이지 마세요.</p>
-    </li>
-    <li>
-      <p><strong>첫 요청을 확인합니다.</strong> CLI에서 짧은 메시지를 보내 응답을 받고, Portway 로그나 브라우저 콘솔에 요청이 표시되는지 확인합니다. 공급자에 직접 연결하는 이 설정에는 델타 압축이 적용되지 않습니다. 이미 원격 Portway 서버를 사용한다면 클라이언트 설정의 <code>127.0.0.1:8787</code>을 접속 가능한 서버 주소로 바꾸세요.</p>
-      <p><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">영구 설정·API 키 방식·문제 해결 안내</a></p>
-    </li>
-    <li>
-      <p><strong>델타 압축을 사용하려면 수신기를 추가합니다.</strong> 서비스 앞의 게이트웨이 뒤에서
-      <code>portway receive</code>를 돌린 다음, 송신기가 그 게이트웨이를 바라보게
-      설정합니다.
-      <a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#add-a-compression-receiver">수신기 설정</a>에 과정이 나와 있습니다.</p>
+      <h3>첫 요청 확인</h3>
+      <p>설정 후 출력되는 시작 명령 끝에 <code>--web</code>을 붙여 다른 터미널에서 실행하세요. 그 상태로 위에서 선택한 클라이언트를 열어 메시지를 보내고 웹 콘솔의 Events 목록에서 요청을 확인하세요.</p>
+      <p><a href="https://github.com/rath/portway/blob/main/docs/plugins.md">플러그인으로 설정하기</a> · <a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">직접 설정하기</a></p>
     </li>
   </ol>
-
-  <p>같은 저장소에는 임베딩할 수 있는 Rust 라이브러리 <code>portway-core</code>와, 데몬
-  모드·리포트·터미널 대시보드·브라우저 콘솔을 갖춘 CLI가 함께 들어 있습니다. 요청
-  메타데이터만 SQLite에 기록하고, 본문과 자격 증명, 사전 내용은 기록하지 않습니다.</p>
-
-  <ul class="docs">
-    <li><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">Claude Code와 Codex</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/getting-started.md">시작하기</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/faq.md">자주 묻는 질문</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/configuration.md">설정</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">운영</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">프로토콜</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">보안</a></li>
-  </ul>
 </section>
 
-<section class="chapter" id="how" aria-labelledby="problem-title">
-  <h2 id="problem-title"><span>40턴은</span> <span>39턴 더하기</span> <span>4킬로바이트</span></h2>
-  <p>코딩 에이전트는 서버에 아무 상태도 남기지 않습니다. 한 단계 더 나아가려면 시스템
-  프롬프트와 앞서 오간 모든 메시지, 모든 도구 실행 결과를 다시 보내고, 그 뒤에 새로 생긴
-  몇 킬로바이트를 덧붙입니다. 그러니 각 요청은 직전 요청을 거의 그대로 복사한 것입니다.</p>
-
-  <figure class="strips" aria-labelledby="strips-cap">
-    <figcaption id="strips-cap">요청이 실제로 나르는 양을 비율 그대로 그렸습니다. 밝은
-    끝이 앞선 어느 요청에도 없던 부분입니다.</figcaption>
-    <ol class="strip-list">
-      <li><span class="t">1턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:0.00%"></span><span class="new" style="width:61.40%"></span></span><span class="n">263,966&nbsp;B</span></li>
-      <li><span class="t">2턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:61.40%"></span><span class="new" style="width:0.97%"></span></span><span class="n">268,145&nbsp;B</span></li>
-      <li><span class="t">3턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:62.37%"></span><span class="new" style="width:1.03%"></span></span><span class="n">272,556&nbsp;B</span></li>
-      <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
-      <li><span class="t">20턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:79.21%"></span><span class="new" style="width:0.97%"></span></span><span class="n">344,723&nbsp;B</span></li>
-      <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
-      <li><span class="t">39턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:98.00%"></span><span class="new" style="width:1.03%"></span></span><span class="n">425,707&nbsp;B</span></li>
-      <li><span class="t">40턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:99.02%"></span><span class="new" style="width:0.98%"></span></span><span class="n">429,900&nbsp;B</span></li>
-    </ol>
-  </figure>
-
-  <p>그래서 세션의 업로드량은 길이의 제곱에 비례해 늘어납니다. 업로드가 곧 대기 시간이고
-  비용인 환경에서는 금세 체감됩니다:</p>
-  <ul class="fit">
-    <li>다른 리전에 있는 자체 호스팅 모델 서버나 직접 운영하는 게이트웨이</li>
-    <li>턴마다 VPN이나 SSH 구간을 지나야 하는 원격 개발 머신</li>
-    <li>느리거나 여럿이 나눠 쓰거나 종량제인 회선에 연결된 노트북</li>
-  </ul>
-  <p class="aside">짧은 단발 요청에서는 얻을 게 거의 없습니다. 기준 삼을 앞선 요청이 없기 때문입니다.</p>
+<section class="chapter" id="receiver" aria-labelledby="receiver-title">
+  <h2 id="receiver-title">압축 켜기</h2>
+  <div>
+    <p>원격 서버에서 TLS와 인증을 처리하는 게이트웨이 뒤에 <code>portway receive</code>를 실행하세요. 로컬 송신기에는 같은 마운트 이름으로 게이트웨이 주소를 지정합니다. 수신기가 요청 본문과 인증 정보를 볼 수 있으므로 신뢰하는 서버를 사용하세요.</p>
+    <p>같은 대화에서 여러 번 요청을 보내세요. 송신기 통계에서 <code>dict_hits</code>가 증가하면 사전을 재사용하고 있는 것입니다.</p>
+    <p><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md#across-the-network">송신기와 수신기 설정 예시</a> · <a href="https://github.com/rath/portway/blob/main/docs/operations.md#check-compression">압축 확인 방법</a></p>
+  </div>
 </section>
 
-<section class="chapter" aria-labelledby="how-title">
-  <h2 id="how-title"><span>직전 턴이</span> <span>사전이 됩니다</span></h2>
-  <p>Portway는 두 곳에서 실행됩니다. 에이전트 옆의 <em>송신기</em>와, 에이전트가 호출하는
-  서비스 앞의 <em>수신기</em>입니다. 양쪽 모두 마지막으로 합의한 요청 본문을 보관합니다.
-  송신기는 그 본문을 기준으로 다음 요청을 압축하고, 수신기는 서비스가 바이트 하나라도 보기
-  전에 원본을 그대로 복원합니다.</p>
+<section class="chapter" aria-labelledby="limits-title">
+  <h2 id="limits-title">기술 세부 사항</h2>
+  <div class="questions">
+    <details>
+      <summary id="problem-title">어떤 요청에서 효과가 큰가요?</summary>
+      <p>에이전트가 대화 전체를 반복해서 보내면 같은 코드가 수십 번 오갈 수 있습니다. 40턴 실험에서 각 요청이 직전 턴보다 얼마나 커졌는지 밝은색으로 표시했습니다.</p>
+      <figure class="strips" aria-labelledby="strips-cap">
+        <figcaption id="strips-cap">턴별 요청 본문 크기</figcaption>
+        <ol class="strip-list">
+          <li><span class="t">1턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:0.00%"></span><span class="new" style="width:61.40%"></span></span><span class="n">263,966&nbsp;B</span></li>
+          <li><span class="t">2턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:61.40%"></span><span class="new" style="width:0.97%"></span></span><span class="n">268,145&nbsp;B</span></li>
+          <li><span class="t">3턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:62.37%"></span><span class="new" style="width:1.03%"></span></span><span class="n">272,556&nbsp;B</span></li>
+          <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
+          <li><span class="t">20턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:79.21%"></span><span class="new" style="width:0.97%"></span></span><span class="n">344,723&nbsp;B</span></li>
+          <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
+          <li><span class="t">39턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:98.00%"></span><span class="new" style="width:1.03%"></span></span><span class="n">425,707&nbsp;B</span></li>
+          <li><span class="t">40턴</span><span class="bar" aria-hidden="true"><span class="old" style="width:99.02%"></span><span class="new" style="width:0.98%"></span></span><span class="n">429,900&nbsp;B</span></li>
+        </ol>
+      </figure>
+    </details>
+    <details>
+      <summary id="measured-title">벤치마크는 어떻게 재현하나요?</summary>
+      <p>저장소에서 빌드한 뒤 첫 번째 실험으로 맨 위 그래프를, 두 번째 실험으로 아래 표의 마지막 행을 재현할 수 있습니다. 스크립트가 복원한 각 본문의 SHA-256 해시를 원본과 대조합니다.</p>
+      <pre class="shell" tabindex="0"><code>cargo build --release --locked
+python3 scripts/bench.py --turns 40 --context-kb 256
+python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="measured-cap">
+        <table>
+          <caption id="measured-cap">2~20턴의 요청당 평균 본문 크기(바이트)</caption>
+          <thead>
+            <tr>
+              <th scope="col">1턴의 컨텍스트</th>
+              <th scope="col">비압축</th>
+              <th scope="col">zstd만</th>
+              <th scope="col">Portway</th>
+              <th scope="col">20턴 동안 절감</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">128 KiB</th><td>175,405</td><td>41,962</td><td class="w">1,102</td><td>98.5%</td></tr>
+            <tr><th scope="row">256 KiB</th><td>306,503</td><td>69,608</td><td class="w">1,057</td><td>98.7%</td></tr>
+            <tr><th scope="row">512 KiB</th><td>570,438</td><td>122,089</td><td class="w">1,034</td><td>98.8%</td></tr>
+            <tr><th scope="row">1 MiB</th><td>1,094,276</td><td>222,937</td><td class="w">1,049</td><td>98.9%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="aside">절감률은 사전을 만드는 첫 요청까지 총 20턴을 비압축 전송량과 비교한 값입니다. 실제 절감률은 반복되는 내용의 양에 따라 달라집니다.</p>
+    </details>
+    <details>
+      <summary>Portway는 어떤 데이터를 저장하나요?</summary>
+      <p>사전은 인증 정보별로 분리해 메모리에만 보관하며 재시작하면 사라집니다. 기본 설정에서 수신기는 32 KiB 이상인 본문을 사전으로 사용할 수 있습니다. SQLite 기록에는 요청 메타데이터만 남고 본문과 사전, 인증 정보는 포함되지 않습니다.</p>
+    </details>
+    <details>
+      <summary>어떤 통신 방식을 지원하나요?</summary>
+      <p>Portway는 HTTP/1.1 요청을 받고 HTTPS 업스트림에 연결할 수 있습니다. 요청 본문은 설정한 한도(기본 256 MiB)까지 버퍼링하며 응답은 스트리밍합니다. 수신 TLS는 게이트웨이에서 처리하세요. HTTP/2, CONNECT, WebSocket은 지원하지 않습니다.</p>
+    </details>
+    <details>
+      <summary id="fail-title">송신기는 언제 다시 전송하나요?</summary>
+      <p>수신기가 전달 전에 사전 누락(412)이나 사전 압축 프레임 거부(400, 415)를 표시하면 송신기는 일반 zstd 또는 비압축으로 다시 보낼 수 있습니다. 일반 zstd에도 거부 표시가 있는 415가 오면 마지막으로 압축 없이 보냅니다. 상태 코드만으로는 재시도하지 않습니다. 선택 기능인 수신기와 원본 서버 사이의 압축에는 별도의 재시도 규칙이 적용됩니다.</p>
+      <p><a href="https://github.com/rath/portway/blob/main/docs/protocol.md#errors-and-replay">재시도 규칙</a></p>
+    </details>
+    <details>
+      <summary>압축 사전은 어떻게 동작하나요?</summary>
+      <ol class="steps">
+        <li>
+          <p><strong>1턴이 사전의 바탕이 됩니다.</strong> 이 요청은 zstd로 압축해
+          <code>X-Dict-Store: 1</code>과 함께 보냅니다. 수신기는 압축을 풀어 넘겨주고, 본문은
+          보관합니다.</p>
+        </li>
+        <li>
+          <p><strong>수신기는 무엇을 보관했는지 알려 줍니다.</strong> 응답에는 실제로 저장한
+          바이트의 SHA-256을 담은 <code>X-Dict-Stored</code>가 붙습니다. 송신기는 그 해시가 자기
+          사본과 일치할 때만 그 본문을 기준으로 삼습니다.</p>
+        </li>
+        <li>
+          <p><strong>2턴은 해시로 1턴을 가리킵니다.</strong> 요청은 DCZ 형식으로 나갑니다. 사전의
+          SHA-256을 담은 40바이트 헤더 뒤에, 그 사전을 기준으로 압축되고 체크섬으로 끝나는 zstd
+          프레임이 이어집니다. 송신기는 라우트마다 확인된 본문을 최대 여덟 개까지 보관합니다.
+          2 MiB 미만에서는 앞부분이 가장 길게 일치하는 본문을 고릅니다. 2 MiB 이상에서는
+          본문 전체의 블록을 비교하고 새 요청의 3분의 1 이상이 겹칠 때 사전 저장을 요청합니다.</p>
+        </li>
+      </ol>
 
-  <figure class="hops" aria-labelledby="hops-cap">
-    <ol class="hop-list">
-      <li class="node"><span class="node-name">에이전트</span><span class="node-sub">Claude Code, Codex, base URL을 바꿀 수 있는 클라이언트라면 무엇이든</span></li>
-      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">localhost</span></li>
-      <li class="node"><span class="node-name">portway</span><span class="node-sub">송신기, 127.0.0.1:8787</span></li>
-      <li class="link slow"><span class="bytes">1,054&nbsp;B</span><span class="link-sub">느린 구간</span></li>
-      <li class="node"><span class="node-name">portway receive</span><span class="node-sub">직접 관리하는 호스트</span></li>
-      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">같은 데이터센터</span></li>
-      <li class="node"><span class="node-name">서비스</span><span class="node-sub">모델 서버, 게이트웨이 또는 프로바이더 API</span></li>
-    </ol>
-    <figcaption id="hops-cap">위 세션의 2턴입니다. 모델이 받는 바이트는 에이전트가 보낸
-    것과 똑같습니다. 델타를 나르는 것은 가운데 구간뿐입니다.</figcaption>
-  </figure>
-
-  <h3>양 끝이 기준을 맞추는 방법</h3>
-  <ol class="steps">
-    <li>
-      <p><strong>1턴이 사전의 바탕이 됩니다.</strong> 이 요청은 zstd로 압축해
-      <code>X-Dict-Store: 1</code>과 함께 보냅니다. 수신기는 압축을 풀어 넘겨주고, 본문은
-      보관합니다.</p>
-    </li>
-    <li>
-      <p><strong>수신기는 무엇을 보관했는지 알려 줍니다.</strong> 응답에는 실제로 저장한
-      바이트의 SHA-256을 담은 <code>X-Dict-Stored</code>가 붙습니다. 송신기는 그 해시가 자기
-      사본과 일치할 때만 그 본문을 기준으로 삼습니다.</p>
-    </li>
-    <li>
-      <p><strong>2턴은 해시로 1턴을 가리킵니다.</strong> 요청은 DCZ 형식으로 나갑니다. 사전의
-      SHA-256을 담은 40바이트 헤더 뒤에, 그 사전을 기준으로 압축되고 체크섬으로 끝나는 zstd
-      프레임이 이어집니다. 송신기는 라우트마다 확인된 본문을 최대 여덟 개까지 보관합니다.
-      2 MiB 미만에서는 앞부분이 가장 길게 일치하는 본문을 고릅니다. 2 MiB 이상에서는
-      본문 전체의 블록을 비교하고 새 요청의 3분의 1 이상이 겹칠 때 사전 저장을 요청합니다.</p>
-    </li>
-  </ol>
-
-  <figure class="rfc" aria-labelledby="rfc-cap">
-<pre tabindex="0" aria-describedby="rfc-cap"><span class="ruler"> 0                   1                   2                   3
+      <figure class="rfc" aria-labelledby="rfc-cap">
+        <pre tabindex="0" aria-describedby="rfc-cap"><span class="ruler"> 0                   1                   2                   3
  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1</span>
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |     <b>0x5E</b>      |     <b>0x2A</b>      |     <b>0x4D</b>      |     <b>0x18</b>      |
@@ -345,105 +349,24 @@ wire_api = "responses"</code></pre>
 +         <i>zstd frame compressed against the dictionary,</i>         +
 |         <i>ending in a content checksum</i>                          |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+</pre>
-    <figcaption id="rfc-cap">DCZ 요청 본문이며
-    <a href="https://www.rfc-editor.org/rfc/rfc9842.html#section-5">RFC 9842 5절</a>을
-    따릅니다. 처음 8바이트는 zstd의 스킵 가능 프레임 시그니처입니다. 기능 지원 통보, 저장
-    확인, 재시도 표식은 Portway가 자체적으로 정의한 규약이며
-    <a href="https://github.com/rath/portway/blob/main/docs/protocol.md">프로토콜</a>
-    문서에 정리해 두었습니다.</figcaption>
-  </figure>
-</section>
-
-<section class="chapter" aria-labelledby="fail-title">
-  <h2 id="fail-title"><span>기준이 사라지면</span> <span>한 단계씩</span> <span>물러섭니다</span></h2>
-  <p>수신기가 재시작하거나, 오래된 본문을 밀어내거나, 처음 보는 송신기를 만날 수 있습니다.
-  어느 쪽이든 요청이 실패하지는 않습니다. 수신기는 복원할 수 없는 요청을 애플리케이션이
-  실행되기 <em>전에</em> 거부하고 거부했다는 표식을 남기며, 송신기는 한 단계 덜 압축해 다시
-  시도합니다.</p>
-
-  <ol class="ladder">
-    <li>
-      <span class="rung">보관된 본문을 기준으로 한 DCZ</span>
-      <span class="why"><code class="status">412</code> 사전이 사라졌거나 <code class="status">400</code>·<code class="status">415</code>로 프레임이 거부되면 물러섭니다</span>
-    </li>
-    <li>
-      <span class="rung">사전 없이 zstd만</span>
-      <span class="why"><code class="status">415</code>로 인코딩이 거부되면 물러섭니다</span>
-    </li>
-    <li>
-      <span class="rung">압축 없이, 에이전트가 보낸 그대로</span>
-      <span class="why">항상 받아들여집니다</span>
-    </li>
-  </ol>
-
-  <p>요청은 아무리 많아도 세 번까지만 나갑니다. Portway가 다시 보내는 것은 수신기의 표식이
-  붙은 거부뿐이고, 수신기는 애플리케이션 응답에서 그 표식을 지웁니다. 그래서 애플리케이션
-  때문에 재전송이 일어날 수 없고, 같은 요청이 두 번 실행되는 일도 없습니다.
-  애플리케이션이 낸 오류는 그대로 에이전트에게 돌아갑니다.</p>
-</section>
-
-<section class="chapter" aria-labelledby="measured-title">
-  <h2 id="measured-title"><span>한 턴의 비용은</span> <span>그 턴이 더한</span> <span>만큼입니다</span></h2>
-  <p>같은 벤치마크를 네 가지 컨텍스트 크기로, 각각 스무 턴씩 돌렸습니다. zstd만으로
-  압축하면 요청이 약 5분의 1로 줄고, 직전 턴 사전을 쓰면 컨텍스트가 아무리 커도 약
-  1킬로바이트만 나갑니다.</p>
-
-  <div class="table-wrap" tabindex="0" role="region" aria-labelledby="measured-cap">
-    <table>
-      <caption id="measured-cap">첫 턴을 빼고, 턴마다 회선으로 나간 바이트</caption>
-      <thead>
-        <tr>
-          <th scope="col">1턴의 컨텍스트</th>
-          <th scope="col">비압축</th>
-          <th scope="col">zstd만</th>
-          <th scope="col">Portway</th>
-          <th scope="col">20턴 동안 절감</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row">128 KiB</th><td>175,405</td><td>41,962</td><td class="w">1,104</td><td>98.5%</td></tr>
-        <tr><th scope="row">256 KiB</th><td>306,503</td><td>69,608</td><td class="w">1,058</td><td>98.7%</td></tr>
-        <tr><th scope="row">512 KiB</th><td>570,438</td><td>122,089</td><td class="w">1,034</td><td>98.8%</td></tr>
-        <tr><th scope="row">1 MiB</th><td>1,094,276</td><td>222,937</td><td class="w">1,048</td><td>98.9%</td></tr>
-      </tbody>
-    </table>
+        <figcaption id="rfc-cap">DCZ 요청 본문이며
+        <a href="https://www.rfc-editor.org/rfc/rfc9842.html#section-5">RFC 9842 5절</a>을
+        따릅니다. 처음 8바이트는 zstd의 스킵 가능 프레임 시그니처입니다. 기능 지원 통보, 저장
+        확인, 재시도 표식은 Portway가 자체적으로 정의한 규약이며
+        <a href="https://github.com/rath/portway/blob/main/docs/protocol.md">프로토콜</a>
+        문서에 정리해 두었습니다.</figcaption>
+      </figure>
+    </details>
   </div>
-  <p class="aside">마지막 열에는 사전을 만들려고 컨텍스트 전체를 보내는 첫 요청까지
-  포함됩니다. 합성 텍스트는 zstd만 써도 Portway 자신의 소스에서와 비슷한 절감률이 나오도록
-  맞춰 두었습니다. 모든 실행 결과는 바이트 단위까지 똑같이 재현되고, 복원된 본문은 보낸
-  바이트의 SHA-256과 대조해 검증합니다.</p>
-
-<pre class="shell" tabindex="0"><code>cargo build --release --locked
-python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
-</section>
-
-<section class="chapter" aria-labelledby="limits-title">
-  <h2 id="limits-title">하지 않는 일</h2>
-  <dl class="limits">
-    <div>
-      <dt>줄이는 것은 바이트이지, 토큰이 아닙니다.</dt>
-      <dd>모델이 받는 요청은 똑같고, 청구되는 토큰도 똑같습니다. 프로바이더의 프롬프트
-      캐싱은 반복되는 접두사를 처리하는 비용을 줄이고, Portway는 그 접두사를 보내는 비용을
-      줄입니다. 둘을 함께 쓰면 됩니다.</dd>
-    </div>
-    <div>
-      <dt>수신기가 필요합니다.</dt>
-      <dd>프로토콜 지원을 알리지 않는 API에 바로 연결하면, 송신기는 요청을 압축하지 않고
-      그대로 넘깁니다. 수신기는 <code>portway receive</code>이거나, 이 프로토콜을 구현한
-      아무 서버나 됩니다.</dd>
-    </div>
-    <div>
-      <dt>재시작하면 잊습니다.</dt>
-      <dd>사전은 양쪽 메모리에만 존재하고, 자격 증명마다 따로 둡니다. 기본 설정에서는
-      32&nbsp;KiB 미만의 본문이 사전이 되지 않습니다.</dd>
-    </div>
-    <div>
-      <dt>평범한 HTTP/1.1만 씁니다.</dt>
-      <dd>WebSocket도 CONNECT도 HTTP/2도 인바운드 TLS도 없습니다. TLS와 인증은 앞단의
-      게이트웨이에 맡기면 됩니다. 요청은 설정값에 따라 최대 256&nbsp;MiB까지 버퍼링하고,
-      응답은 스트리밍합니다.</dd>
-    </div>
-  </dl>
+  <ul class="docs">
+    <li><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">Claude Code와 Codex</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/getting-started.md">시작하기</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/faq.md">자주 묻는 질문</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/configuration.md">설정</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">운영</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">프로토콜</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">보안</a></li>
+  </ul>
 </section>
 
 </main>
@@ -458,7 +381,7 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
   </div>
   <video playsinline controls preload="none" aria-describedby="video-description" hidden></video>
   <p class="sr-only" id="video-description">배경음악만 나옵니다. 첫 요청을 사전으로 사용해 두 번째 요청 268,145바이트를 1,054바이트로 압축하고, 수신기에서 원본으로 복원합니다. 합성 대화 40턴에서 원본 13.2 MiB를 99 KiB로 전송했습니다.</p>
-  <div class="magnified" tabindex="0" hidden><img alt=""></div>
+  <div class="magnified" tabindex="0" hidden></div>
 </dialog>
 
 <footer class="colophon">

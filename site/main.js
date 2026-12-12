@@ -242,7 +242,6 @@ if (viewer.showModal) {
   const original = viewer.querySelector("[data-original]");
   const video = viewer.querySelector("video");
   const zoom = viewer.querySelector(".magnified");
-  const image = zoom.querySelector("img");
 
   for (const link of document.querySelectorAll("[data-enlarge], [data-demo]")) {
     link.addEventListener("click", (event) => {
@@ -258,11 +257,9 @@ if (viewer.showModal) {
         video.src = link.href;
       } else {
         title.textContent = buttons.find(b => b.getAttribute("aria-pressed") === "true").textContent;
-        image.src = link.href;
-        const preview = link.querySelector("img");
-        image.alt = preview.alt;
-        image.width = Number(preview.getAttribute("width"));
-        image.height = Number(preview.getAttribute("height"));
+        const image = link.querySelector("img").cloneNode();
+        image.loading = "eager";
+        zoom.replaceChildren(image);
       }
       viewer.showModal();
       if (isVideo) {

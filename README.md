@@ -3,10 +3,10 @@
 # Portway
 
 Portway is a local HTTP proxy that sits between a coding agent and the LLM API
-it talks to. When the other end runs `portway receive`, each request crosses
-the network as the difference from the previous one instead of as the whole
-conversation again. On a 1 MiB context, a turn that would upload about 1 MiB
-uploads about 1 KiB.
+it talks to. When the other end runs `portway receive`, Portway can compress
+new requests against earlier ones. In a [synthetic conversation](#measured)
+starting with 1 MiB of context, uploads averaged about 1 KiB after the first
+turn. The model receives the full request and counts the same tokens.
 
 **Both ends must take part.** The agent-side Portway compresses only when its
 destination advertises the Portway protocol. That destination is `portway
@@ -17,11 +17,9 @@ unchanged and uncompressed.
 
 ## Who it is for
 
-A coding agent resends its whole conversation on every turn: the system prompt,
-every earlier message, and every tool result. Turn N is turn N-1 plus a few
-kilobytes, yet the entire body is uploaded again, so the upload volume of a
-session grows with the square of the number of turns. Portway helps where that
-upload is what you wait or pay for:
+When a coding agent resends the conversation, the same system prompt, messages
+and tool results can cross the network dozens of times. Portway helps when
+repeated uploads cost time or bandwidth, especially for
 
 - a self-hosted model server, or a gateway you run, in another region;
 - a remote development machine, or a laptop on a slow or metered link;
@@ -60,8 +58,9 @@ turn 2  ─ 262 KiB ─▶  dcz, 1 KiB, names turn 1 by hash  ──▶  restore
 - **Recovery.** A receiver refuses a request it cannot restore before the
   application runs, and marks the refusal. A lost dictionary (412) or a refused
   dictionary frame (400 or 415) makes the sender resend as plain zstd; a refused
-  zstd body (415) makes it resend uncompressed. A request is sent at most three
-  times, and application errors are never retried. See
+  zstd body (415) makes it resend uncompressed. The sender allows up to three
+  encoding attempts and requires a receiver marker to retry. Optional
+  receiver-to-origin compression has separate rules. See
   [errors and replay](docs/protocol.md#errors-and-replay).
 
 Forwarding destinations come from your configuration; credentials and prices
@@ -74,19 +73,19 @@ recording, daemon control, reports, and an optional terminal dashboard.
 
 [`scripts/bench.py`](scripts/bench.py) sends one synthetic, append-only chat
 conversation through the real binaries three ways. Each turn appends 4 KiB.
-The table shows bytes on the wire per turn, after the first turn, for
-`python3 scripts/bench.py --turns 20 --context-kb N`:
+The table shows mean request body bytes sent over turns 2–20 for
+`python3 scripts/bench.py --turns 20 --context-kb N`.
 
 | Context at turn 1 | Uncompressed | zstd only | zstd + previous turn | Saved per turn | Saved over 20 turns |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 128 KiB | 175,405 | 41,962 | 1,104 | 99.4% | 98.5% |
-| 256 KiB | 306,503 | 69,608 | 1,058 | 99.7% | 98.7% |
+| 128 KiB | 175,405 | 41,962 | 1,102 | 99.4% | 98.5% |
+| 256 KiB | 306,503 | 69,608 | 1,057 | 99.7% | 98.7% |
 | 512 KiB | 570,438 | 122,089 | 1,034 | 99.8% | 98.8% |
-| 1 MiB | 1,094,276 | 222,937 | 1,048 | 99.9% | 98.9% |
+| 1 MiB | 1,094,276 | 222,937 | 1,049 | 99.9% | 98.9% |
 
-A turn costs about as much as what it added, however large the context has
-grown. The first request carries the whole context, zstd-compressed, to seed
-the dictionary; the last column includes it. The synthetic text is tuned so
+Savings depend on how much content repeats. The last column includes the
+first request, which carries the whole context compressed with zstd to seed
+the dictionary. The synthetic text is tuned so
 that plain zstd saves about as much as it does on this repository's own
 sources. Runs are reproducible byte for byte.
 
@@ -107,8 +106,9 @@ python3 scripts/bench.py --turns 20 --context-kb 1024
 
 For your own traffic, run an agent session through a sender whose destination
 has a receiver, then read the sender's counters. In the stats, `saved_bytes`
-is `body_bytes` minus `wire_bytes`, `down_saved_bytes` is the same for the
-answers on their way back (`down_bytes` minus `down_wire_bytes`), and
+subtracts `wire_bytes` (including retries) from the original sizes of requests
+that sent body data. A failed dial contributes to `body_bytes` alone.
+`down_saved_bytes` is `down_bytes` minus `down_wire_bytes`, and
 `dict_hits` counts requests sent as a delta. The report shows the same
 comparison as `up raw`, `up wire`, `up saved` and `down`, `down wire`,
 `down saved`.

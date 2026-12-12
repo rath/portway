@@ -31,9 +31,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=0d929ed1b77c">
-<script type="module" src="../main.js?v=98a5646ed405"></script>
-<script type="module" src="../install.js?v=bcb78c5d38f5"></script>
+<link rel="stylesheet" href="../style.css?v=8f91fb1acc0d">
+<script type="module" src="../main.js?v=0a3fd4fa9859"></script>
+<script type="module" src="../install.js?v=2f964b064091"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
 <body>
@@ -46,8 +46,8 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="主要链接">
-      <a href="#how">工作原理</a>
       <a href="#screens">控制面板</a>
+      <a href="#how">工作原理</a>
       <a href="#try">快速开始</a>
       <a href="https://github.com/rath/portway/tree/main/docs">文档</a>
       <a href="https://github.com/rath/portway">GitHub</a>
@@ -163,15 +163,32 @@
   </div>
 </section>
 
+<section class="chapter" id="how" aria-labelledby="how-title">
+  <h2 id="how-title">在哪一段减少上传量</h2>
+  <div>
+    <p>在智能体旁运行发送端，在慢速链路另一端的可信主机上运行接收端。两端都在内存中保留先前的请求。发送端用它作词典来压缩下一次请求，接收端还原原文后再转发给 API。</p>
+    <p class="aside">反复发送代码和工具输出的长对话最能节省流量。单次的短请求几乎没有可复用的内容。</p>
+  </div>
+  <figure class="hops" aria-labelledby="hops-cap">
+    <ol class="hop-list">
+      <li class="node"><span class="node-name">智能体</span><span class="node-sub">Claude Code, Codex</span></li>
+      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">localhost</span></li>
+      <li class="node"><span class="node-name">portway</span><span class="node-sub">发送端，127.0.0.1:8787</span></li>
+      <li class="link slow"><span class="bytes">1,054&nbsp;B</span><span class="link-sub">慢速链路</span></li>
+      <li class="node"><span class="node-name">portway receive</span><span class="node-sub">由你掌控的主机</span></li>
+      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">发送到 API</span></li>
+      <li class="node"><span class="node-name">你的服务</span><span class="node-sub">模型服务、网关或服务商 API</span></li>
+    </ol>
+    <figcaption id="hops-cap">在基准测试的第 2 轮，慢速链路只传输了 1,054 字节，接收端将其还原为完整的 268,145 字节。</figcaption>
+  </figure>
+</section>
+
 <section class="chapter" id="try" aria-labelledby="try-title">
-  <h2 id="try-title">安装，然后连接你的智能体</h2>
-  <p>Homebrew 安装包已包含终端面板和浏览器控制台，无需 Rust 工具链。</p>
-
-  <p>想要引导式设置？<a href="https://github.com/rath/portway/blob/main/docs/plugins.md">适用于 Codex 和 Claude Code 的 Portway 插件</a>可以配置客户端并检查连接。通过 Homebrew 或发布版二进制安装或升级到 Portway 0.2.5 及以上即可，无需从源码构建。插件只添加 setup 和 doctor 两个技能，不会改变流量路径。设置完成后，Codex 只有在用 <code>codex -p portway</code> 启动时才经过 Portway；而 Claude Code 因为 setup 写入了其用户设置，之后每个新会话都会经过 Portway。</p>
-
+  <h2 id="try-title">连接你的智能体</h2>
+  <p>先在本机查看请求记录。这种配置会直连服务商。要压缩上传内容，请<a href="#receiver">添加接收端</a>。</p>
   <ol class="steps">
     <li>
-      <p><strong>安装 Portway。</strong>支持 macOS Apple 芯片和 Linux x86_64 / ARM64（glibc 2.28 或更高版本）。</p>
+      <h3>安装 Portway</h3>
       <div class="command-block" data-install>
         <div class="install-command">
           <code>brew install rath/tap/portway</code>
@@ -182,117 +199,117 @@
         </div>
         <p class="copy-status sr-only" role="status"></p>
       </div>
+      <p class="aside">macOS Apple silicon · Linux x86_64 / ARM64 (glibc 2.28+)</p>
       <p id="install-options">不使用 Homebrew？可以<a href="https://github.com/rath/portway/releases/latest">下载发布版二进制</a>或<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#install">从源码构建</a>。只有从源码构建时才需要 Rust 和 C 工具链。</p>
     </li>
     <li>
-      <p><strong>将 API 挂载配置保存为 <code>portway.toml</code>。</strong>然后启动 Portway 和浏览器控制台：</p>
-<pre class="shell" tabindex="0"><code># portway.toml
-host = "127.0.0.1"
-port = 8787
-
-[upstreams]
-anthropic = "https://api.anthropic.com"
-codex = "https://chatgpt.com/backend-api/codex"</code></pre>
-<pre class="shell" tabindex="0"><code>portway --config ./portway.toml --web</code></pre>
+      <h3>选择一个客户端</h3>
+      <p>先登录客户端。下方命令会预览即将修改的文件。确认后在命令末尾加上 <code>--apply</code> 再运行一次，Portway 会先备份已有文件，再保存设置。</p>
+      <details>
+        <summary>Codex</summary>
+        <p>使用 ChatGPT 账号登录。设置会创建或更新 Portway 配置。用 <code>codex -p portway</code> 启动此配置，直接运行 <code>codex</code> 仍使用原有设置。</p>
+        <pre class="shell" tabindex="0"><code>portway setup --client codex --local</code></pre>
+      </details>
+      <details>
+        <summary>Claude Code</summary>
+        <p>设置会在用户配置中写入 <code>ANTHROPIC_BASE_URL</code>。除非其他设置覆盖它，否则各项目新开的 <code>claude</code> 会话都将通过 Portway 连接。删除该项即可断开。</p>
+        <pre class="shell" tabindex="0"><code>portway setup --client claude --local</code></pre>
+      </details>
     </li>
     <li>
-      <p><strong>在另一个终端连接 Claude Code。</strong> 先安装 Claude Code 并正常登录。保持 Portway 运行，用以下命令为本次启动设置连接：</p>
-<pre class="shell" tabindex="0"><code>env ANTHROPIC_BASE_URL=http://127.0.0.1:8787/anthropic claude</code></pre>
-    </li>
-    <li>
-      <p><strong>用独立配置文件连接 Codex。</strong> 先安装 Codex 并运行 <code>codex login</code> 登录 ChatGPT。将以下内容保存到 <code>~/.codex/portway.config.toml</code>。如果设置了 <code>CODEX_HOME</code>，则保存在该目录中：</p>
-<pre class="shell" tabindex="0"><code>model_provider = "portway"
-
-[model_providers.portway]
-name = "portway"
-base_url = "http://127.0.0.1:8787/codex"
-requires_openai_auth = true
-wire_api = "responses"</code></pre>
-      <p>然后在项目目录中运行：</p>
-<pre class="shell" tabindex="0"><code>codex -p portway</code></pre>
-      <p>此配置文件继承你平时的模型和偏好设置。直接运行 <code>codex</code> 即可使用原来的 provider。两个 CLI 都使用现有凭据，Portway 不需要自己的 API 密钥。不要在这两个挂载 URL 后添加 <code>/v1</code>。</p>
-    </li>
-    <li>
-      <p><strong>检查第一个请求。</strong> 在 CLI 中发送一条简短消息，确认收到回复，且请求出现在 Portway 日志或浏览器控制台中。这种直接连接提供商的配置不会启用增量压缩。如果你已使用远程 Portway 服务器，请将客户端设置中的 <code>127.0.0.1:8787</code> 替换为可访问的服务器地址。</p>
-      <p><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">持久设置、API 密钥方式和故障排查</a></p>
-    </li>
-    <li>
-      <p><strong>添加接收端以启用增量压缩。</strong>在你服务前面的网关后面运行 <code>portway receive</code>，然后让发送端指向那个网关。<a href="https://github.com/rath/portway/blob/main/docs/getting-started.md#add-a-compression-receiver">接收端设置</a>里有完整步骤。</p>
+      <h3>检查第一条请求</h3>
+      <p>在设置完成后输出的启动命令末尾加上 <code>--web</code>，在另一个终端中运行并保持开启。按上面的说明启动客户端，发送一条消息，然后在网页控制台的 Events 中查看。</p>
+      <p><a href="https://github.com/rath/portway/blob/main/docs/plugins.md">用插件引导设置</a> · <a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">手动配置</a></p>
     </li>
   </ol>
-
-  <p>同一个仓库还提供可嵌入的 Rust 库 <code>portway-core</code>，以及一个自带守护模式、报表、终端面板和浏览器控制台的 CLI。它把请求元数据记进 SQLite，绝不记录请求体、凭据或词典内容。</p>
-
-  <ul class="docs">
-    <li><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">Claude Code 与 Codex</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/getting-started.md">快速开始</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/faq.md">常见问题</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/configuration.md">配置</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">运维</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">协议</a></li>
-    <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">安全</a></li>
-  </ul>
 </section>
 
-<section class="chapter" id="how" aria-labelledby="problem-title">
-  <h2 id="problem-title">第 40 轮，就是第 39 轮加上 4 KB</h2>
-  <p>编程智能体不在服务端保存任何状态。为了往前走一步，它会把系统提示词、此前的每一条消息、每一条工具调用结果重新发一遍，末尾再附上新产生的那几 KB。所以每个请求几乎都是上一个请求的副本。</p>
-
-  <figure class="strips" aria-labelledby="strips-cap">
-    <figcaption id="strips-cap">每个请求实际承载的数据，按比例绘制。亮色的一端是此前任何请求都不曾包含的部分。</figcaption>
-    <ol class="strip-list">
-      <li><span class="t">第 1 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:0.00%"></span><span class="new" style="width:61.40%"></span></span><span class="n">263,966&nbsp;B</span></li>
-      <li><span class="t">第 2 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:61.40%"></span><span class="new" style="width:0.97%"></span></span><span class="n">268,145&nbsp;B</span></li>
-      <li><span class="t">第 3 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:62.37%"></span><span class="new" style="width:1.03%"></span></span><span class="n">272,556&nbsp;B</span></li>
-      <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
-      <li><span class="t">第 20 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:79.21%"></span><span class="new" style="width:0.97%"></span></span><span class="n">344,723&nbsp;B</span></li>
-      <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
-      <li><span class="t">第 39 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:98.00%"></span><span class="new" style="width:1.03%"></span></span><span class="n">425,707&nbsp;B</span></li>
-      <li><span class="t">第 40 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:99.02%"></span><span class="new" style="width:0.98%"></span></span><span class="n">429,900&nbsp;B</span></li>
-    </ol>
-  </figure>
-
-  <p>于是会话的上传量随长度的平方增长。一旦这些上传要你等待、要你付费，差距很快就会显现：</p>
-  <ul class="fit">
-    <li>部署在另一个区域的模型服务，或你自己运维的网关；</li>
-    <li>每一轮请求都要穿过 VPN 或 SSH 的远程开发机；</li>
-    <li>连着慢速、共享或按流量计费网络的笔记本。</li>
-  </ul>
-  <p class="aside">短小的单次请求收效甚微——没有更早的请求可以充当基线。</p>
+<section class="chapter" id="receiver" aria-labelledby="receiver-title">
+  <h2 id="receiver-title">启用压缩</h2>
+  <div>
+    <p>在可信的远程主机上运行 <code>portway receive</code>，由前面的网关负责 TLS 和身份验证。让本地发送端指向网关，两端使用相同的挂载名。接收端能够看到完整请求和凭据。</p>
+    <p>在同一对话中发送多轮请求。发送端统计中的 <code>dict_hits</code> 增加就表示词典已被复用。</p>
+    <p><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md#across-the-network">两端配置示例</a> · <a href="https://github.com/rath/portway/blob/main/docs/operations.md#check-compression">验证压缩</a></p>
+  </div>
 </section>
 
-<section class="chapter" aria-labelledby="how-title">
-  <h2 id="how-title">上一轮成了词典</h2>
-  <p>Portway 分两处运行：一是智能体旁边的<em>发送端</em>，二是它调用的服务前面的<em>接收端</em>。两端各自保留着上一次达成一致的请求体。发送端用它压缩下一个请求；接收端则在你的服务看到一个字节之前，把原文还原出来。</p>
+<section class="chapter" aria-labelledby="limits-title">
+  <h2 id="limits-title">技术细节</h2>
+  <div class="questions">
+    <details>
+      <summary id="problem-title">哪些请求最能受益？</summary>
+      <p>当智能体反复发送整个对话时，相同的代码可能会传输几十次。亮色部分表示在 40 轮测试中，每一轮比上一轮增加的字节数。</p>
+      <figure class="strips" aria-labelledby="strips-cap">
+        <figcaption id="strips-cap">各轮请求体大小</figcaption>
+        <ol class="strip-list">
+          <li><span class="t">第 1 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:0.00%"></span><span class="new" style="width:61.40%"></span></span><span class="n">263,966&nbsp;B</span></li>
+          <li><span class="t">第 2 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:61.40%"></span><span class="new" style="width:0.97%"></span></span><span class="n">268,145&nbsp;B</span></li>
+          <li><span class="t">第 3 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:62.37%"></span><span class="new" style="width:1.03%"></span></span><span class="n">272,556&nbsp;B</span></li>
+          <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
+          <li><span class="t">第 20 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:79.21%"></span><span class="new" style="width:0.97%"></span></span><span class="n">344,723&nbsp;B</span></li>
+          <li class="gap" aria-hidden="true"><span class="t"></span><span>&middot; &middot; &middot;</span></li>
+          <li><span class="t">第 39 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:98.00%"></span><span class="new" style="width:1.03%"></span></span><span class="n">425,707&nbsp;B</span></li>
+          <li><span class="t">第 40 轮</span><span class="bar" aria-hidden="true"><span class="old" style="width:99.02%"></span><span class="new" style="width:0.98%"></span></span><span class="n">429,900&nbsp;B</span></li>
+        </ol>
+      </figure>
+    </details>
+    <details>
+      <summary id="measured-title">如何复现基准测试？</summary>
+      <p>在仓库中构建后，第一条测试命令可复现页面顶部的图表，第二条可复现下表最后一行。脚本会将每个还原后请求体的 SHA-256 与原文比对。</p>
+      <pre class="shell" tabindex="0"><code>cargo build --release --locked
+python3 scripts/bench.py --turns 40 --context-kb 256
+python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="measured-cap">
+        <table>
+          <caption id="measured-cap">第 2 至 20 轮每轮平均请求体大小（字节）</caption>
+          <thead>
+            <tr>
+              <th scope="col">第 1 轮的上下文</th>
+              <th scope="col">未压缩</th>
+              <th scope="col">仅 zstd</th>
+              <th scope="col">Portway</th>
+              <th scope="col">20 轮累计节省</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">128 KiB</th><td>175,405</td><td>41,962</td><td class="w">1,102</td><td>98.5%</td></tr>
+            <tr><th scope="row">256 KiB</th><td>306,503</td><td>69,608</td><td class="w">1,057</td><td>98.7%</td></tr>
+            <tr><th scope="row">512 KiB</th><td>570,438</td><td>122,089</td><td class="w">1,034</td><td>98.8%</td></tr>
+            <tr><th scope="row">1 MiB</th><td>1,094,276</td><td>222,937</td><td class="w">1,049</td><td>98.9%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="aside">节省比例按全部 20 轮与未压缩的上传量对比，包含用于建立词典的第一轮。实际效果取决于重复内容的多少。</p>
+    </details>
+    <details>
+      <summary>Portway 会保存什么数据？</summary>
+      <p>词典按凭据隔离，仅保存在内存中，重启时清空。默认情况下，接收端仅考虑将大小至少为 32 KiB 的请求体用作词典。SQLite 记录请求元数据，不含请求体、词典或凭据。</p>
+    </details>
+    <details>
+      <summary>支持哪些传输方式？</summary>
+      <p>Portway 接收 HTTP/1.1 请求，可连接 HTTPS 上游。请求体会缓冲到配置的上限（默认 256 MiB），响应以流式传输。入站 TLS 由网关处理。不支持 HTTP/2、CONNECT 和 WebSocket。</p>
+    </details>
+    <details>
+      <summary id="fail-title">发送端何时重试？</summary>
+      <p>如果接收端在转发前标明词典缺失（412）或拒绝词典压缩帧（400、415），发送端可改用普通 zstd 或不压缩重试。如果普通 zstd 也收到带拒绝标记的 415，最后可再试一次无压缩传输。仅凭状态码不会触发这些重试。可选的源站压缩有独立的重试规则。</p>
+      <p><a href="https://github.com/rath/portway/blob/main/docs/protocol.md#errors-and-replay">重试规则</a></p>
+    </details>
+    <details>
+      <summary>词典如何工作？</summary>
+      <ol class="steps">
+        <li>
+          <p><strong>第 1 轮播下词典。</strong>这个请求以 zstd 压缩后发出，并带上 <code>X-Dict-Store: 1</code>。接收端解压后转发出去，把请求体留下。</p>
+        </li>
+        <li>
+          <p><strong>接收端确认自己留了什么。</strong>响应里带上 <code>X-Dict-Stored</code>，其中是它实际保存的字节的 SHA-256。只有当这个哈希与自己的副本一致时，发送端才会把该请求体当作基线。</p>
+        </li>
+        <li>
+          <p><strong>第 2 轮用哈希指定第 1 轮。</strong>这个请求以 DCZ 格式发出：先是一段 40 字节的报头，携带词典的 SHA-256；接着是针对该词典压缩、带内容校验和的 zstd 帧。发送端为每条路由保留最多 8 个已确认的请求体。请求体小于 2 MiB 时，选择共享前缀最长的一个。达到 2 MiB 时，发送端会比较整个请求体的数据块，至少三分之一的内容重复才请求保存词典。</p>
+        </li>
+      </ol>
 
-  <figure class="hops" aria-labelledby="hops-cap">
-    <ol class="hop-list">
-      <li class="node"><span class="node-name">智能体</span><span class="node-sub">Claude Code、Codex，以及任何能配置 base URL 的客户端</span></li>
-      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">localhost</span></li>
-      <li class="node"><span class="node-name">portway</span><span class="node-sub">发送端，127.0.0.1:8787</span></li>
-      <li class="link slow"><span class="bytes">1,054&nbsp;B</span><span class="link-sub">慢速链路</span></li>
-      <li class="node"><span class="node-name">portway receive</span><span class="node-sub">由你掌控的主机</span></li>
-      <li class="link local"><span class="bytes">268,145&nbsp;B</span><span class="link-sub">同一数据中心</span></li>
-      <li class="node"><span class="node-name">你的服务</span><span class="node-sub">模型服务、网关或服务商 API</span></li>
-    </ol>
-    <figcaption id="hops-cap">上图会话的第 2 轮。模型收到的是智能体发来的同一批字节；只有中间那一跳承载增量。</figcaption>
-  </figure>
-
-  <h3>两端如何就基线达成一致</h3>
-  <ol class="steps">
-    <li>
-      <p><strong>第 1 轮播下词典。</strong>这个请求以 zstd 压缩后发出，并带上 <code>X-Dict-Store: 1</code>。接收端解压后转发出去，把请求体留下。</p>
-    </li>
-    <li>
-      <p><strong>接收端确认自己留了什么。</strong>响应里带上 <code>X-Dict-Stored</code>，其中是它实际保存的字节的 SHA-256。只有当这个哈希与自己的副本一致时，发送端才会把该请求体当作基线。</p>
-    </li>
-    <li>
-      <p><strong>第 2 轮用哈希指定第 1 轮。</strong>这个请求以 DCZ 格式发出：先是一段 40 字节的报头，携带词典的 SHA-256；接着是针对该词典压缩、带内容校验和的 zstd 帧。发送端为每条路由保留最多 8 个已确认的请求体。请求体小于 2 MiB 时，选择共享前缀最长的一个。达到 2 MiB 时，发送端会比较整个请求体的数据块，至少三分之一的内容重复才请求保存词典。</p>
-    </li>
-  </ol>
-
-  <figure class="rfc" aria-labelledby="rfc-cap">
-<pre tabindex="0" aria-describedby="rfc-cap"><span class="ruler"> 0                   1                   2                   3
+      <figure class="rfc" aria-labelledby="rfc-cap">
+        <pre tabindex="0" aria-describedby="rfc-cap"><span class="ruler"> 0                   1                   2                   3
  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1</span>
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |     <b>0x5E</b>      |     <b>0x2A</b>      |     <b>0x4D</b>      |     <b>0x18</b>      |
@@ -307,82 +324,19 @@ wire_api = "responses"</code></pre>
 +         <i>zstd frame compressed against the dictionary,</i>         +
 |         <i>ending in a content checksum</i>                          |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+</pre>
-    <figcaption id="rfc-cap">DCZ 请求体，出自 <a href="https://www.rfc-editor.org/rfc/rfc9842.html#section-5">RFC 9842 第 5 节</a>。开头 8 个字节是 zstd 可跳过帧（skippable frame）的签名。能力通告、存储确认和重试标记属于 Portway 自己的约定，写在<a href="https://github.com/rath/portway/blob/main/docs/protocol.md">协议</a>文档里。</figcaption>
-  </figure>
-</section>
-
-<section class="chapter" aria-labelledby="fail-title">
-  <h2 id="fail-title">基线不见了，就逐级退让</h2>
-  <p>接收端会重启、会淘汰旧的请求体，也可能遇到从未见过的发送端。无论哪种情况，请求都不会失败。接收端会在你的应用跑起来<em>之前</em>拒绝它无法还原的请求，留下拒绝标记；发送端则降低压缩再试一次。</p>
-
-  <ol class="ladder">
-    <li>
-      <span class="rung">以已保存的请求体为基线的 DCZ</span>
-      <span class="why">碰到 <code class="status">412</code>（词典已不在），或 <code class="status">400</code>、<code class="status">415</code>（帧被拒），就退让</span>
-    </li>
-    <li>
-      <span class="rung">只用 zstd，不带词典</span>
-      <span class="why">碰到 <code class="status">415</code>（编码被拒），就退让</span>
-    </li>
-    <li>
-      <span class="rung">不压缩，照智能体发来的原样发送</span>
-      <span class="why">始终接受</span>
-    </li>
-  </ol>
-
-  <p>每个请求最多发送三次。Portway 只重放带有接收端标记的拒绝，而接收端会把这个标记从应用响应里抹掉。所以你的应用无法触发重放，同一个请求也绝不会跑两遍。应用返回的错误会原样回到智能体那里。</p>
-</section>
-
-<section class="chapter" aria-labelledby="measured-title">
-  <h2 id="measured-title">一轮的代价就是它新增的部分</h2>
-  <p>同一个基准在四种上下文规模下各跑 20 轮。只用 zstd 能把每个请求减少约五分之四；用上一轮词典，无论上下文多大，最后都只剩约 1 KB。</p>
-
-  <div class="table-wrap" tabindex="0" role="region" aria-labelledby="measured-cap">
-    <table>
-      <caption id="measured-cap">首轮之后，每一轮在链路上的字节数</caption>
-      <thead>
-        <tr>
-          <th scope="col">第 1 轮的上下文</th>
-          <th scope="col">未压缩</th>
-          <th scope="col">仅 zstd</th>
-          <th scope="col">Portway</th>
-          <th scope="col">20 轮累计节省</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row">128 KiB</th><td>175,405</td><td>41,962</td><td class="w">1,104</td><td>98.5%</td></tr>
-        <tr><th scope="row">256 KiB</th><td>306,503</td><td>69,608</td><td class="w">1,058</td><td>98.7%</td></tr>
-        <tr><th scope="row">512 KiB</th><td>570,438</td><td>122,089</td><td class="w">1,034</td><td>98.8%</td></tr>
-        <tr><th scope="row">1 MiB</th><td>1,094,276</td><td>222,937</td><td class="w">1,048</td><td>98.9%</td></tr>
-      </tbody>
-    </table>
+        <figcaption id="rfc-cap">DCZ 请求体，出自 <a href="https://www.rfc-editor.org/rfc/rfc9842.html#section-5">RFC 9842 第 5 节</a>。开头 8 个字节是 zstd 可跳过帧（skippable frame）的签名。能力通告、存储确认和重试标记属于 Portway 自己的约定，写在<a href="https://github.com/rath/portway/blob/main/docs/protocol.md">协议</a>文档里。</figcaption>
+      </figure>
+    </details>
   </div>
-  <p class="aside">最后一列包含了第一个请求，它要带上整个上下文来播下词典。合成文本经过调校，让只用 zstd 的压缩效果与它在 Portway 自身源码上大致相同。每次运行都能逐字节复现，每个还原出来的请求体都会与发送时计算的 SHA-256 比对。</p>
-
-<pre class="shell" tabindex="0"><code>cargo build --release --locked
-python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
-</section>
-
-<section class="chapter" aria-labelledby="limits-title">
-  <h2 id="limits-title">它不做什么</h2>
-  <dl class="limits">
-    <div>
-      <dt>它节省的是字节，不是 token。</dt>
-      <dd>模型收到的请求一模一样，计费的 token 也一模一样。服务商的提示缓存省下处理重复前缀的开销；Portway 省下发送它的开销。两者配合使用。</dd>
-    </div>
-    <div>
-      <dt>它需要一个接收端。</dt>
-      <dd>如果指向一个并不声明该协议的 API，发送端会原样、不压缩地转发请求。接收端可以是 <code>portway receive</code>，也可以是任何实现了该协议的服务。</dd>
-    </div>
-    <div>
-      <dt>它一重启就忘。</dt>
-      <dd>词典只存在两端的内存里，并按凭据彼此隔离。默认情况下，小于 32&nbsp;KiB 的请求体不会成为词典。</dd>
-    </div>
-    <div>
-      <dt>它只支持普通的 HTTP/1.1。</dt>
-      <dd>没有 WebSocket、CONNECT、HTTP/2，也没有入站 TLS；TLS 和认证请交给前面的网关。请求最多缓冲到可配置的 256&nbsp;MiB，响应则是流式的。</dd>
-    </div>
-  </dl>
+  <ul class="docs">
+    <li><a href="https://github.com/rath/portway/blob/main/docs/cli-setup.md">Claude Code 与 Codex</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/getting-started.md">快速开始</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/faq.md">常见问题</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/configuration.md">配置</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">运维</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">协议</a></li>
+    <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">安全</a></li>
+  </ul>
 </section>
 
 </main>
@@ -397,7 +351,7 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
   </div>
   <video playsinline controls preload="none" aria-describedby="video-description" hidden></video>
   <p class="sr-only" id="video-description">仅有背景音乐。以第一轮请求为词典，第二轮的 268,145 字节压缩为 1,054 字节，接收端再完整还原。40 轮模拟对话将 13.2 MiB 的请求压缩至 99 KiB。</p>
-  <div class="magnified" tabindex="0" hidden><img alt=""></div>
+  <div class="magnified" tabindex="0" hidden></div>
 </dialog>
 
 <footer class="colophon">
