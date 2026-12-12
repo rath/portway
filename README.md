@@ -254,6 +254,7 @@ name = "portway"
 base_url = "http://127.0.0.1:8787/codex"
 requires_openai_auth = true
 wire_api = "responses"
+supports_websockets = false
 ```
 
 Then run from your project directory:
