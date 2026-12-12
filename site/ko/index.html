@@ -47,8 +47,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=518861078056">
-<script type="module" src="../main.js?v=478411368b00"></script>
+<link rel="stylesheet" href="../style.css?v=0d929ed1b77c">
+<script type="module" src="../main.js?v=98a5646ed405"></script>
 <script type="module" src="../install.js?v=bcb78c5d38f5"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
@@ -62,6 +62,7 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="주요 링크">
+      <a href="#how">작동 원리</a>
       <a href="#screens">대시보드</a>
       <a href="#try">시작하기</a>
       <a href="https://github.com/rath/portway/tree/main/docs">문서</a>
@@ -104,7 +105,10 @@
       <p class="install-note">macOS Apple silicon · Linux x86_64 / ARM64</p>
       <p class="install-links">
         <a href="#try">Portway 설정하기<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
-        <a href="#how">작동 원리</a>
+        <a class="demo" data-demo href="../video/ko.mp4">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.5"/><path d="M8 6.4V14l6-3.8z" fill="currentColor" stroke="none"/></svg>
+          데모 보기 <span>0:21</span>
+        </a>
       </p>
     </div>
   </div>
@@ -152,16 +156,28 @@
 </section>
 
 <section class="chapter screens" id="screens" aria-labelledby="screens-title">
-  <h2 id="screens-title"><span>바이트가 줄어드는 걸</span> <span>화면으로 확인하세요</span></h2>
-  <p>Portway에는 터미널 대시보드(<code>portway --tui</code>)와 브라우저 콘솔(<code>--web</code>)이 들어 있습니다. 요청이 나갈 때마다 에이전트가 보낸 크기, 실제로 전송된 크기, 걸린 시간과 토큰 수를 보여 줍니다. 아래 화면은 실제 Claude Code와 Codex 세션에서 캡처한 것입니다.</p>
-  <figure class="screen" data-screens>
-    <div class="views" role="group" aria-label="화면 선택">
-      <button type="button" data-screen="console" aria-pressed="true">브라우저</button>
+  <h2 id="screens-title">요청별 전송량 비교</h2>
+  <p>웹 콘솔과 터미널에서 같은 40턴 벤치마크를 확인해 보세요. 요청 원본 크기와 수신기까지 실제로 보낸 양을 비교할 수 있습니다.</p>
+  <div class="screen" data-screens>
+    <div class="views" role="group" aria-label="화면 선택" hidden>
+      <button type="button" data-screen="console" aria-pressed="true">웹 콘솔</button>
       <button type="button" data-screen="tui" aria-pressed="false">터미널</button>
     </div>
-    <a class="shot" href="../screens/console.webp?v=ece1d18e96ff" data-shot="console"><img src="../screens/console.webp?v=ece1d18e96ff" width="1120" height="700" alt="브라우저 콘솔: 요청 41건, 61.8 MB(91%) 업로드 절약, 사용 중인 업스트림 표와 턴별 요청 크기 차트"></a>
-    <a class="shot" href="../screens/tui.webp?v=686e7bfff119" data-shot="tui" hidden><img loading="lazy" src="../screens/tui.webp?v=686e7bfff119" width="1058" height="675" alt="터미널 대시보드: Claude Code의 10.9 MB 요청이 몇 KB로 전송되고, Codex 등 다른 모델과 함께 업로드의 96%가 절약된 모습"></a>
-  </figure>
+    <figure class="shot" data-shot="console">
+      <figcaption><code>portway --web</code> Events의 마지막 요청은 원본(raw)이 420 KB이고 실제 전송량(wire)은 1 KB입니다.</figcaption>
+      <a href="../screens/console.webp?v=a245389c6005" data-enlarge>
+        <img loading="lazy" decoding="async" src="../screens/console.webp?v=a245389c6005" width="1360" height="948" alt="요청 40건의 업로드를 13.1 MB 줄인 Portway 웹 콘솔">
+        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>확대</span>
+      </a>
+    </figure>
+    <figure class="shot" data-shot="tui">
+      <figcaption><code>portway --tui</code> upload 열에서 화살표 앞은 요청 원본 크기, 뒤는 압축 후 전송량입니다.</figcaption>
+      <a href="../screens/tui.webp?v=c3e744c67f7b" data-enlarge>
+        <img loading="lazy" decoding="async" src="../screens/tui.webp?v=c3e744c67f7b" width="1300" height="750" alt="요청 40건의 zstd 및 DCZ 압축 결과를 보여 주는 Portway 터미널 대시보드">
+        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>확대</span>
+      </a>
+    </figure>
+  </div>
 </section>
 
 <section class="chapter" id="try" aria-labelledby="try-title">
@@ -431,6 +447,19 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
 </section>
 
 </main>
+
+<dialog class="viewer" aria-labelledby="media-title">
+  <div class="viewer-bar">
+    <strong id="media-title"></strong>
+    <a data-original>원본 열기</a>
+    <button type="button" data-close autofocus aria-label="닫기">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4 4 16"/></svg>
+    </button>
+  </div>
+  <video playsinline controls preload="none" aria-describedby="video-description" hidden></video>
+  <p class="sr-only" id="video-description">배경음악만 나옵니다. 첫 요청을 사전으로 사용해 두 번째 요청 268,145바이트를 1,054바이트로 압축하고, 수신기에서 원본으로 복원합니다. 합성 대화 40턴에서 원본 13.2 MiB를 99 KiB로 전송했습니다.</p>
+  <div class="magnified" tabindex="0" hidden><img alt=""></div>
+</dialog>
 
 <footer class="colophon">
   <p>Portway는 <a href="https://github.com/rath/portway/blob/main/LICENSE">MIT 라이선스</a>로

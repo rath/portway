@@ -224,15 +224,66 @@ build();
 // Show the complete comparison on arrival. Replay is an explicit action so
 // the first viewport explains the result without waiting for an animation.
 
-// The dashboards: one screen at a time, chosen like the graph's view.
+// Both full-size images and the film stay ordinary links without scripting.
 const screens = document.querySelector("[data-screens]");
-if (screens) {
-  const buttons = [...screens.querySelectorAll("[data-screen]")];
-  const shots = [...screens.querySelectorAll("[data-shot]")];
-  for (const button of buttons) {
-    button.addEventListener("click", () => {
-      for (const b of buttons) b.setAttribute("aria-pressed", String(b === button));
-      for (const shot of shots) shot.hidden = shot.dataset.shot !== button.dataset.screen;
+const buttons = [...screens.querySelectorAll("[data-screen]")];
+const shots = [...screens.querySelectorAll("[data-shot]")];
+function showScreen(selected) {
+  for (const button of buttons) button.setAttribute("aria-pressed", String(button === selected));
+  for (const shot of shots) shot.hidden = shot.dataset.shot !== selected.dataset.screen;
+}
+screens.querySelector(".views").hidden = false;
+for (const button of buttons) button.addEventListener("click", () => showScreen(button));
+showScreen(buttons[0]);
+
+const viewer = document.querySelector(".viewer");
+if (viewer.showModal) {
+  const title = viewer.querySelector("#media-title");
+  const original = viewer.querySelector("[data-original]");
+  const video = viewer.querySelector("video");
+  const zoom = viewer.querySelector(".magnified");
+  const image = zoom.querySelector("img");
+
+  for (const link of document.querySelectorAll("[data-enlarge], [data-demo]")) {
+    link.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      stop();
+      const isVideo = link.hasAttribute("data-demo");
+      video.hidden = !isVideo;
+      zoom.hidden = isVideo;
+      original.href = link.href;
+      if (isVideo) {
+        title.textContent = link.textContent.trim();
+        video.src = link.href;
+      } else {
+        title.textContent = buttons.find(b => b.getAttribute("aria-pressed") === "true").textContent;
+        image.src = link.href;
+        const preview = link.querySelector("img");
+        image.alt = preview.alt;
+        image.width = Number(preview.getAttribute("width"));
+        image.height = Number(preview.getAttribute("height"));
+      }
+      viewer.showModal();
+      if (isVideo) {
+        // Native controls remain available if the browser requires another tap.
+        video.play().catch(() => {});
+      } else {
+        // Open on the upload columns and the final request, even on a phone.
+        zoom.scrollTo(zoom.scrollWidth * 0.45 - zoom.clientWidth / 2, zoom.scrollHeight);
+        zoom.focus();
+      }
     });
   }
+  viewer.querySelector("[data-close]").addEventListener("click", () => viewer.close());
+  viewer.addEventListener("click", event => {
+    if (event.target === viewer) viewer.close();
+  });
+  viewer.addEventListener("close", () => {
+    if (video.hasAttribute("src")) {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+  });
 }

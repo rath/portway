@@ -46,8 +46,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="style.css?v=518861078056">
-<script type="module" src="main.js?v=478411368b00"></script>
+<link rel="stylesheet" href="style.css?v=0d929ed1b77c">
+<script type="module" src="main.js?v=98a5646ed405"></script>
 <script type="module" src="install.js?v=bcb78c5d38f5"></script>
 <script type="module" src="langmenu.js"></script>
 </head>
@@ -61,6 +61,7 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="Primary">
+      <a href="#how">How it works</a>
       <a href="#screens">Dashboards</a>
       <a href="#try">Get started</a>
       <a href="https://github.com/rath/portway/tree/main/docs">Docs</a>
@@ -103,7 +104,10 @@
       <p class="install-note">macOS Apple silicon · Linux x86_64 / ARM64</p>
       <p class="install-links">
         <a href="#try">Set up Portway<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
-        <a href="#how">How it works</a>
+        <a class="demo" data-demo href="video/en.mp4">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.5"/><path d="M8 6.4V14l6-3.8z" fill="currentColor" stroke="none"/></svg>
+          Watch the demo <span>0:21</span>
+        </a>
       </p>
     </div>
   </div>
@@ -151,16 +155,28 @@
 </section>
 
 <section class="chapter screens" id="screens" aria-labelledby="screens-title">
-  <h2 id="screens-title">Watch the bytes shrink</h2>
-  <p>Portway comes with a terminal dashboard (<code>portway --tui</code>) and a browser console (<code>--web</code>). Both show each request as it leaves: what the agent sent, what crossed the network, how long it took and how many tokens it carried. These screens were captured from a real Claude Code and Codex session.</p>
-  <figure class="screen" data-screens>
-    <div class="views" role="group" aria-label="Screen">
-      <button type="button" data-screen="console" aria-pressed="true">Browser</button>
+  <h2 id="screens-title">Compare each request</h2>
+  <p>Both dashboards show the same 40-turn benchmark. See how much of each request crossed the network.</p>
+  <div class="screen" data-screens>
+    <div class="views" role="group" aria-label="Screen" hidden>
+      <button type="button" data-screen="console" aria-pressed="true">Web console</button>
       <button type="button" data-screen="tui" aria-pressed="false">Terminal</button>
     </div>
-    <a class="shot" href="screens/console.webp?v=ece1d18e96ff" data-shot="console"><img src="screens/console.webp?v=ece1d18e96ff" width="1120" height="700" alt="The browser console: 41 requests, 61.8 MB (91 percent) of upload saved, the upstreams in use and a per-turn request size chart."></a>
-    <a class="shot" href="screens/tui.webp?v=686e7bfff119" data-shot="tui" hidden><img loading="lazy" src="screens/tui.webp?v=686e7bfff119" width="1058" height="675" alt="The terminal dashboard: Claude Code turns of 10.9 MB sent as a few kilobytes each, beside Codex and other models, with 96 percent of the upload saved."></a>
-  </figure>
+    <figure class="shot" data-shot="console">
+      <figcaption><code>portway --web</code> The final request in Events goes from 420 KB in the raw column to 1 KB in the wire column.</figcaption>
+      <a href="screens/console.webp?v=a245389c6005" data-enlarge>
+        <img loading="lazy" decoding="async" src="screens/console.webp?v=a245389c6005" width="1360" height="948" alt="Portway web console showing 40 requests with 13.1 MB of upload saved.">
+        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>Enlarge</span>
+      </a>
+    </figure>
+    <figure class="shot" data-shot="tui">
+      <figcaption><code>portway --tui</code> In the upload column, follow each request from its original size to its compressed size.</figcaption>
+      <a href="screens/tui.webp?v=c3e744c67f7b" data-enlarge>
+        <img loading="lazy" decoding="async" src="screens/tui.webp?v=c3e744c67f7b" width="1300" height="750" alt="Portway terminal dashboard showing 40 requests sent with zstd and DCZ.">
+        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>Enlarge</span>
+      </a>
+    </figure>
+  </div>
 </section>
 
 <section class="chapter" id="try" aria-labelledby="try-title">
@@ -427,6 +443,19 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
 </section>
 
 </main>
+
+<dialog class="viewer" aria-labelledby="media-title">
+  <div class="viewer-bar">
+    <strong id="media-title"></strong>
+    <a data-original>Open file</a>
+    <button type="button" data-close autofocus aria-label="Close">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4 4 16"/></svg>
+    </button>
+  </div>
+  <video playsinline controls preload="none" aria-describedby="video-description" hidden></video>
+  <p class="sr-only" id="video-description">Music only. The first request supplies the dictionary. On turn two, the sender compresses 268,145 bytes to 1,054 bytes. The receiver restores all 268,145 bytes. Over 40 simulated turns, 13.2 MiB of requests took 99 KiB to upload.</p>
+  <div class="magnified" tabindex="0" hidden><img alt=""></div>
+</dialog>
 
 <footer class="colophon">
   <p>Portway is open source under the <a href="https://github.com/rath/portway/blob/main/LICENSE">MIT licence</a>.

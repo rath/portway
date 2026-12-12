@@ -31,8 +31,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Fragment+Mono&display=swap">
-<link rel="stylesheet" href="../style.css?v=518861078056">
-<script type="module" src="../main.js?v=478411368b00"></script>
+<link rel="stylesheet" href="../style.css?v=0d929ed1b77c">
+<script type="module" src="../main.js?v=98a5646ed405"></script>
 <script type="module" src="../install.js?v=bcb78c5d38f5"></script>
 <script type="module" src="../langmenu.js"></script>
 </head>
@@ -46,6 +46,7 @@
   </a>
   <div class="masthead-end">
     <nav aria-label="主要链接">
+      <a href="#how">工作原理</a>
       <a href="#screens">控制面板</a>
       <a href="#try">快速开始</a>
       <a href="https://github.com/rath/portway/tree/main/docs">文档</a>
@@ -88,7 +89,10 @@
       <p class="install-note">macOS Apple 芯片 · Linux x86_64 / ARM64</p>
       <p class="install-links">
         <a href="#try">配置 Portway<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
-        <a href="#how">工作原理</a>
+        <a class="demo" data-demo href="../video/zh.mp4">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.5"/><path d="M8 6.4V14l6-3.8z" fill="currentColor" stroke="none"/></svg>
+          观看演示 <span>0:21</span>
+        </a>
       </p>
     </div>
   </div>
@@ -135,16 +139,28 @@
 </section>
 
 <section class="chapter screens" id="screens" aria-labelledby="screens-title">
-  <h2 id="screens-title">在屏幕上看着字节变少</h2>
-  <p>Portway 自带终端面板（<code>portway --tui</code>）和浏览器控制台（<code>--web</code>）。每个请求发出时，两者都会显示智能体发送的大小、实际经过网络的大小，以及耗时和 token 数。下面的画面截自真实的 Claude Code 和 Codex 会话。</p>
-  <figure class="screen" data-screens>
-    <div class="views" role="group" aria-label="切换画面">
-      <button type="button" data-screen="console" aria-pressed="true">浏览器</button>
+  <h2 id="screens-title">逐条对比上传量</h2>
+  <p>浏览器和终端展示的是同一组 40 轮基准测试。你可以逐条对比请求的原始大小和发往接收端的实际数据量。</p>
+  <div class="screen" data-screens>
+    <div class="views" role="group" aria-label="切换画面" hidden>
+      <button type="button" data-screen="console" aria-pressed="true">网页控制台</button>
       <button type="button" data-screen="tui" aria-pressed="false">终端</button>
     </div>
-    <a class="shot" href="../screens/console.webp?v=ece1d18e96ff" data-shot="console"><img src="../screens/console.webp?v=ece1d18e96ff" width="1120" height="700" alt="浏览器控制台：41 个请求，节省 61.8 MB（91%）的上传、正在使用的上游表格和每轮请求大小图表"></a>
-    <a class="shot" href="../screens/tui.webp?v=686e7bfff119" data-shot="tui" hidden><img loading="lazy" src="../screens/tui.webp?v=686e7bfff119" width="1058" height="675" alt="终端面板：Claude Code 的 10.9 MB 请求只以几 KB 发出，与 Codex 等其他模型一起，上传节省 96%"></a>
-  </figure>
+    <figure class="shot" data-shot="console">
+      <figcaption><code>portway --web</code> 在 Events 的最后一行，原始大小（raw）为 420 KB，实际传输量（wire）为 1 KB。</figcaption>
+      <a href="../screens/console.webp?v=a245389c6005" data-enlarge>
+        <img loading="lazy" decoding="async" src="../screens/console.webp?v=a245389c6005" width="1360" height="948" alt="网页控制台显示 40 个请求共节省 13.1 MB 上传量。">
+        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>放大</span>
+      </a>
+    </figure>
+    <figure class="shot" data-shot="tui">
+      <figcaption><code>portway --tui</code> 在 upload 列中，箭头左侧是原始请求大小，右侧是压缩后的传输量。</figcaption>
+      <a href="../screens/tui.webp?v=c3e744c67f7b" data-enlarge>
+        <img loading="lazy" decoding="async" src="../screens/tui.webp?v=c3e744c67f7b" width="1300" height="750" alt="终端面板显示 40 个请求的 zstd 和 DCZ 压缩结果。">
+        <span class="expand"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>放大</span>
+      </a>
+    </figure>
+  </div>
 </section>
 
 <section class="chapter" id="try" aria-labelledby="try-title">
@@ -370,6 +386,19 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
 </section>
 
 </main>
+
+<dialog class="viewer" aria-labelledby="media-title">
+  <div class="viewer-bar">
+    <strong id="media-title"></strong>
+    <a data-original>打开原文件</a>
+    <button type="button" data-close autofocus aria-label="关闭">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4 4 16"/></svg>
+    </button>
+  </div>
+  <video playsinline controls preload="none" aria-describedby="video-description" hidden></video>
+  <p class="sr-only" id="video-description">仅有背景音乐。以第一轮请求为词典，第二轮的 268,145 字节压缩为 1,054 字节，接收端再完整还原。40 轮模拟对话将 13.2 MiB 的请求压缩至 99 KiB。</p>
+  <div class="magnified" tabindex="0" hidden><img alt=""></div>
+</dialog>
 
 <footer class="colophon">
   <p>Portway 以 <a href="https://github.com/rath/portway/blob/main/LICENSE">MIT 许可证</a>开源。作者是 <a href="https://xrath.com">Jang-Ho Hwang</a>。</p>
