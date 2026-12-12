@@ -80,14 +80,14 @@ pub struct Shared {
     inner: Mutex<Inner>,
     frames: broadcast::Sender<Frame>,
     stop: AtomicBool,
-    recorded: bool,
+    feed: Feed,
     aliases: crate::aliases::Shared,
 }
 
 impl Shared {
-    fn new(recorded: bool, aliases: crate::aliases::Shared) -> Self {
+    fn new(feed: Feed, aliases: crate::aliases::Shared) -> Self {
         let mut board = Board::new();
-        board.recorded = recorded;
+        board.recorded = matches!(feed, Feed::Recorded(_));
         let (frames, _) = broadcast::channel(BACKLOG);
         Self {
             inner: Mutex::new(Inner {
@@ -99,7 +99,7 @@ impl Shared {
             }),
             frames,
             stop: AtomicBool::new(false),
-            recorded,
+            feed,
             aliases,
         }
     }
@@ -139,11 +139,51 @@ impl Shared {
         self.frames.receiver_count() > 0
     }
 
+    /// Read the router only after locking the board so a periodic sample
+    /// cannot restore a router that a concurrent snapshot already replaced.
+    /// A reload in progress leaves the last published sample usable.
+    fn sample_live(&self, inner: &mut Inner, cell: &RouterCell, periodic: bool) {
+        let router = cell.try_read().map(|state| Arc::clone(&state.router)).ok();
+        let Some(router) = router.or_else(|| inner.router.clone()) else {
+            return;
+        };
+        let changed = inner
+            .router
+            .as_ref()
+            .is_none_or(|last| !Arc::ptr_eq(last, &router));
+        if !periodic && !changed {
+            return;
+        }
+        inner.board.tick(&router);
+        if changed && inner.router.is_some() {
+            inner.generation += 1;
+            self.announce(json!({
+                "event": "reloaded",
+                "generation": inner.generation,
+                "coding": crate::board::configured_coding(&router),
+                "routes": router.routes().len(),
+            }));
+        }
+        inner.router = Some(router);
+    }
+
     /// Everything a page needs to draw its first frame. `header` is fixed at
     /// start and completed here with what moves.
     pub fn snapshot(&self, mut header: Value) -> String {
         let (body, events) = {
-            let inner = self.inner.lock().expect("web board");
+            let mut inner = self.inner.lock().expect("web board");
+            // A reload may have completed since the last sample. Keep coding,
+            // model counters and generation together even for that first read.
+            if let Feed::Live(cell) = &self.feed {
+                self.sample_live(&mut inner, cell, false);
+            }
+            header["coding"] = json!(
+                inner
+                    .router
+                    .as_deref()
+                    .map(crate::board::configured_coding)
+                    .unwrap_or_default()
+            );
             let board = &inner.board;
             header["uptime_s"] = json!(uptime(board));
             let flights = inner
@@ -214,7 +254,7 @@ pub fn spawn(
     aliases: crate::aliases::Shared,
 ) -> std::io::Result<Handle> {
     let recorded = matches!(feed, Feed::Recorded(_));
-    let shared = Arc::new(Shared::new(recorded, aliases));
+    let shared = Arc::new(Shared::new(feed, aliases));
     // Whatever is already queued — an attached console starts with an hour of
     // it — and a first sample are in place before the first page asks.
     for event in events.try_iter().take(if recorded {
@@ -224,12 +264,12 @@ pub fn spawn(
     }) {
         push(&shared, event);
     }
-    sample(&shared, &feed);
+    sample(&shared);
     let thread = std::thread::Builder::new()
         .name("web-board".to_string())
         .spawn({
             let shared = Arc::clone(&shared);
-            move || run(&shared, &feed, &events)
+            move || run(&shared, &events)
         })?;
     Ok(Handle {
         shared,
@@ -237,7 +277,7 @@ pub fn spawn(
     })
 }
 
-fn run(shared: &Shared, feed: &Feed, events: &Receiver<TimedEvent>) {
+fn run(shared: &Shared, events: &Receiver<TimedEvent>) {
     let mut last_sample = Instant::now();
     let mut last_frame = Instant::now();
     let mut bars_sent = shared.inner.lock().expect("web board").board.bars_pushed;
@@ -258,7 +298,7 @@ fn run(shared: &Shared, feed: &Feed, events: &Receiver<TimedEvent>) {
             continue;
         }
         last_sample = Instant::now();
-        sample(shared, feed);
+        sample(shared);
         send_flights(shared);
         if last_frame.elapsed() >= FRAME {
             last_frame = Instant::now();
@@ -282,33 +322,11 @@ fn push(shared: &Shared, TimedEvent { ts, event }: TimedEvent) {
 
 /// The 250ms counter sample. A router that is not the one sampled last is a
 /// reload: its per-model counters start over, and the pages are told so.
-fn sample(shared: &Shared, feed: &Feed) {
-    match feed {
+fn sample(shared: &Shared) {
+    match &shared.feed {
         Feed::Live(cell) => {
-            // Never wait on a reload in progress: the old router is still a
-            // fine sample until the new one is published.
-            let router = cell.try_read().map(|state| Arc::clone(&state.router)).ok();
             let mut inner = shared.inner.lock().expect("web board");
-            let Some(router) = router.or_else(|| inner.router.clone()) else {
-                return;
-            };
-            let reloaded = inner
-                .router
-                .as_ref()
-                .is_some_and(|last| !Arc::ptr_eq(last, &router));
-            inner.board.tick(&router);
-            inner.router = Some(Arc::clone(&router));
-            if reloaded {
-                inner.generation += 1;
-                let generation = inner.generation;
-                drop(inner);
-                shared.announce(json!({
-                    "event": "reloaded",
-                    "generation": generation,
-                    "coding": crate::board::configured_coding(&router),
-                    "routes": router.routes().len(),
-                }));
-            }
+            shared.sample_live(&mut inner, cell, true);
         }
         Feed::Recorded(window) => {
             let window = window.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -338,7 +356,7 @@ fn signature(view: &FlightView) -> Signature {
 }
 
 fn send_flights(shared: &Shared) {
-    if shared.recorded || !shared.has_subscribers() {
+    if matches!(shared.feed, Feed::Recorded(_)) || !shared.has_subscribers() {
         return;
     }
     // Serialize sampling and publication with resume, so a late broadcast
@@ -357,8 +375,10 @@ fn send_flights(shared: &Shared) {
 }
 
 fn send_tick(shared: &Shared, bars_sent: &mut u64) {
+    // A snapshot can now also publish a reload. Serialize the broadcast
+    // with it so a tick for an older generation cannot follow that notice.
+    let inner = shared.inner.lock().expect("web board");
     let frame = {
-        let inner = shared.inner.lock().expect("web board");
         let board = &inner.board;
         let fresh = (board.bars_pushed - *bars_sent).min(board.bars.len() as u64);
         *bars_sent = board.bars_pushed;
@@ -396,17 +416,23 @@ mod tests {
             Router::single(&config, "http://example.test", None).unwrap()
         };
         let cell = crate::control::cell(&make(portway_core::CodingPreference::Auto), None);
-        let shared = Shared::new(false, Default::default());
-        let feed = Feed::Live(Arc::clone(&cell));
-        sample(&shared, &feed);
+        let shared = Shared::new(Feed::Live(Arc::clone(&cell)), Default::default());
+        sample(&shared);
         let (mut current, _, _) = shared.resume(0).unwrap();
         cell.try_write().unwrap().router = make(portway_core::CodingPreference::Off);
-        sample(&shared, &feed);
+        // A snapshot may run before the next periodic sample. A subscriber
+        // joining afterwards misses the notice and trusts this generation.
+        let snapshot: Value = serde_json::from_str(&shared.snapshot(json!({}))).unwrap();
+        assert_eq!(snapshot["header"]["coding"], "off");
+        assert_eq!(snapshot["generation"], 1);
+        sample(&shared);
         let Frame::Control(frame) = current.try_recv().unwrap() else {
             panic!("expected a reload notice")
         };
         let notice: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(notice["coding"], "off");
+        assert_eq!(notice["generation"], snapshot["generation"]);
+        assert!(current.try_recv().is_err(), "duplicate reload notice");
 
         let (mut late, _, _) = shared.resume(0).unwrap();
         let mut bars_sent = 0;
@@ -417,6 +443,17 @@ mod tests {
         let tick: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(tick["generation"], notice["generation"]);
         assert_eq!(tick["coding"], "off");
+
+        // The opposite ordering used to expose the stale header with the
+        // generation of a reload sampled before snapshot serialization.
+        let stale = snapshot["header"].clone();
+        let next = make(portway_core::CodingPreference::Zstd);
+        let coding = crate::board::configured_coding(&next);
+        cell.try_write().unwrap().router = next;
+        sample(&shared);
+        let fresh: Value = serde_json::from_str(&shared.snapshot(stale)).unwrap();
+        assert_eq!(fresh["generation"], 2);
+        assert_eq!(fresh["header"]["coding"], coding);
     }
 
     #[test]
@@ -435,8 +472,11 @@ mod tests {
     #[test]
     fn a_change_outside_the_visible_flights_still_updates_the_total() {
         let router = Router::single(&Default::default(), "http://example.test", None).unwrap();
-        let shared = Shared::new(false, Default::default());
-        shared.inner.lock().unwrap().router = Some(Arc::clone(&router));
+        let shared = Shared::new(
+            Feed::Live(crate::control::cell(&router, None)),
+            Default::default(),
+        );
+        sample(&shared);
         let flights = router.telemetry().flights();
         let begin = || flights.begin("upstream", "", &http::Method::GET, "/", 0);
         for _ in 0..api::FLIGHTS_SHOWN {
@@ -460,8 +500,11 @@ mod tests {
     #[test]
     fn a_flight_seen_only_on_resume_is_cleared_by_the_next_sample() {
         let router = Router::single(&Default::default(), "http://example.test", None).unwrap();
-        let shared = Shared::new(false, Default::default());
-        shared.inner.lock().unwrap().router = Some(Arc::clone(&router));
+        let shared = Shared::new(
+            Feed::Live(crate::control::cell(&router, None)),
+            Default::default(),
+        );
+        sample(&shared);
         let (_first, _, _) = shared.resume(0).unwrap();
         send_flights(&shared);
         let flights = router.telemetry().flights();

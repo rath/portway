@@ -180,14 +180,6 @@ pub async fn handle(app: Arc<App>, request: Request<Incoming>) -> Response<WebBo
         _ if session.is_none() => error(StatusCode::UNAUTHORIZED, "session required"),
         (&Method::GET, "/api/snapshot") => {
             let mut header = app.header.clone();
-            // Read the published configuration even before the next board
-            // sample, e.g. when the browser asks immediately after a reload.
-            header["coding"] = match &app.control {
-                Control::Live { cell, .. } => {
-                    json!(crate::board::configured_coding(&cell.read().await.router))
-                }
-                Control::Attached { .. } => json!(""),
-            };
             header["prices"] = json!(!control::current_prices(&app.prices).await.is_empty());
             let shared = Arc::clone(&app.shared);
             match tokio::task::spawn_blocking(move || shared.snapshot(header)).await {
