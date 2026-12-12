@@ -7,6 +7,13 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- Update serde_json to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659. Portway parses usage objects from upstream responses, so
+  a hostile upstream could overflow the stack of a forwarder or receiver built
+  with an earlier serde_json (RUSTSEC-2026-0650).
+
 ## [0.7.0] - 2026-12-12
 
 **Reliability & Observability**
