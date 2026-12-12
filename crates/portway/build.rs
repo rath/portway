@@ -15,11 +15,27 @@
 //! to its own tag. Without a tag in reach (a shallow clone) the hash alone
 //! follows the manifest's version; without git (a source tarball) the
 //! manifest's version is all there is.
+//!
+//! A package from crates.io is such a tarball, and git must not be asked at
+//! all there: `cargo install` unpacks it under `~/.cargo/registry`, and a home
+//! directory kept in git would lend this build its own hash and dirty flag.
+//! `cargo package` writes `.cargo_vcs_info.json` beside the manifest, and
+//! nothing in the repository has that name, so its presence marks a packaged
+//! build.
 
 use std::path::Path;
 use std::process::Command;
 
+/// Whether this is a published package rather than a checkout.
+fn packaged() -> bool {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .is_some_and(|dir| Path::new(&dir).join(".cargo_vcs_info.json").exists())
+}
+
 fn git(args: &[&str]) -> Option<String> {
+    if packaged() {
+        return None;
+    }
     let out = Command::new("git").args(args).output().ok()?;
     if !out.status.success() {
         return None;

@@ -19,6 +19,13 @@ version may contain breaking changes.
   a hostile upstream could overflow the stack of a forwarder or receiver built
   with an earlier serde_json (RUSTSEC-2026-0650).
 
+### Fixed
+
+- Stamp the manifest version alone when building from a published package.
+  `cargo install` unpacks under `~/.cargo/registry`, where an enclosing git
+  repository, such as a home directory kept in git, could add its own hash
+  and `dirty` flag to `portway --version`.
+
 ## [0.7.0] - 2026-12-12
 
 **Reliability & Observability**
