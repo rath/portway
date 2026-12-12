@@ -275,33 +275,42 @@ impl ParsedUpstream {
         let uri: Uri = base
             .parse()
             .map_err(|e| format!("invalid upstream URL: {e}"))?;
-        let host = uri
-            .host()
-            .ok_or_else(|| "upstream URL has no host".to_string())?
-            .to_string();
+        let authority = uri.authority().ok_or("upstream URL has no host")?;
         let secure = match uri.scheme_str() {
             Some("https") => true,
             None => return Err("upstream URL requires http:// or https://".into()),
             Some("http") => false,
             Some(other) => return Err(format!("unsupported upstream scheme {other}")),
         };
-        if uri.query().is_some()
-            || base.contains('#')
-            || uri.authority().is_some_and(|a| a.as_str().contains('@'))
-        {
+        if uri.query().is_some() || base.contains('#') || authority.as_str().contains('@') {
             return Err("upstream URL must not contain credentials, query or fragment".into());
         }
-        let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+        let host = authority.host();
+        if host.is_empty() || host == "[]" {
+            return Err("upstream URL has no host".into());
+        }
+        // http::Uri::port_u16 returns None for both absent and malformed ports.
+        // Only an absent port should route traffic to the scheme's default.
+        let port = match &authority.as_str()[host.len()..] {
+            "" if secure => 443,
+            "" => 80,
+            suffix => suffix
+                .strip_prefix(':')
+                .filter(|port| port.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|port| port.parse::<u16>().ok())
+                .filter(|&port| port != 0)
+                .ok_or("upstream URL needs a port between 1 and 65535")?,
+        };
         // The Host header keeps the port only when it is not the default, the
         // same shape httpx puts on the wire.
         let authority = match (secure, port) {
-            (true, 443) | (false, 80) => host.clone(),
+            (true, 443) | (false, 80) => host.to_owned(),
             _ => format!("{host}:{port}"),
         };
         let host = host
             .strip_prefix('[')
             .and_then(|h| h.strip_suffix(']'))
-            .unwrap_or(&host)
+            .unwrap_or(host)
             .to_owned();
         Ok(ParsedUpstream {
             base_path: uri.path().trim_end_matches('/').to_owned(),
@@ -640,6 +649,31 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_invalid_upstream_authority_never_selects_a_default_port() {
+        for url in [
+            "http://example.test:65536/api",
+            "https://example.test:abc",
+            "http://example.test:+80",
+            "http://example.test:",
+            "http://example.test:0",
+            "http://:8080",
+            "http://[::1]:65536",
+            "https://[::1]extra:443",
+        ] {
+            assert!(Upstream::new(url, None).is_err(), "{url}");
+        }
+        for (url, port) in [
+            ("http://example.test", 80),
+            ("https://[::1]", 443),
+            ("http://example.test:65535/api", 65535),
+            ("https://[::1]:00080/api", 80),
+        ] {
+            assert_eq!(Upstream::new(url, None).unwrap().port, port, "{url}");
+        }
+    }
+
     #[test]
     fn ipv6_keeps_brackets_in_http_authorities_but_not_dns_or_tls_names() {
         let upstream = Upstream::new("https://[::1]:8443/api", None).unwrap();
