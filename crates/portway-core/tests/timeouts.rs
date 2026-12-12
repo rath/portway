@@ -74,17 +74,20 @@ async fn request(socket: &mut TcpStream) -> String {
         }
     };
     let headers = String::from_utf8(data).unwrap().to_lowercase();
-    let length: usize = headers
+    assert!(end < 16384);
+    let mut body = vec![0; content_length(&headers)];
+    socket.read_exact(&mut body).await.unwrap();
+    headers
+}
+
+fn content_length(headers: &str) -> usize {
+    headers
         .lines()
         .find_map(|line| {
             line.strip_prefix("content-length:")
                 .map(|n| n.trim().parse().unwrap())
         })
-        .unwrap_or(0);
-    assert!(end < 16384);
-    let mut body = vec![0; length];
-    socket.read_exact(&mut body).await.unwrap();
-    headers
+        .unwrap_or(0)
 }
 
 fn config(name: &str) -> (ForwarderConfig, Events<Event>) {
@@ -504,6 +507,74 @@ async fn compression_fallback_shares_the_original_deadline() {
         .unwrap();
     assert_eq!(up.connections.load(Ordering::SeqCst), 2);
     assert_reason(&logs(&events), "response_headers_timeout");
+}
+
+#[test]
+fn timeout_during_recompression_counts_only_the_sent_dictionary_frame() {
+    // Park the only blocking worker between the DCZ refusal and its fallback.
+    // The deadline must run out before any zstd retry can be sent.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let data = Bytes::from("a compressible conversation ".repeat(2048));
+            let hash = portway_core::dict::hex(&portway_core::dict::sha256(&data));
+            let (report, mut reported) = mpsc::unbounded_channel();
+            let up = origin(move |mut socket, index| {
+                let report = report.clone();
+                let hash = hash.clone();
+                async move {
+                    let headers = request(&mut socket).await;
+                    let reply = match index {
+                        0 => "200 OK\r\nX-Request-Encodings: zstd\r\nX-Request-Dictionary: dcz"
+                            .into(),
+                        1 => format!("200 OK\r\nX-Dict-Stored: {hash}"),
+                        2 => {
+                            assert!(headers.contains("content-encoding: dcz"));
+                            let (release, hold) = tokio::sync::oneshot::channel::<()>();
+                            tokio::task::spawn_blocking(move || hold.blocking_recv());
+                            report.send((content_length(&headers), release)).unwrap();
+                            "412 Precondition Failed\r\nX-Dict-Miss: 1".into()
+                        }
+                        _ => panic!("unexpected retry"),
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {reply}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+            })
+            .await;
+            let (mut config, events) = config("upstream");
+            config.coding = CodingPreference::Auto;
+            let router = Router::single(&config, &up.url, None).unwrap();
+            router.negotiate_all().await;
+            let post = || {
+                router.clone().handle(
+                    Request::post("/responses")
+                        .body(Full::new(data.clone()))
+                        .unwrap(),
+                )
+            };
+            post().await.into_body().collect().await.unwrap();
+            let response = post().await;
+            let (sent, release) = reported.try_recv().unwrap();
+            drop(release);
+            assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+            assert_eq!(router.routes()[0].1.view().dict_misses, 1);
+            assert_eq!(up.connections.load(Ordering::SeqCst), 3);
+            let record = events
+                .try_iter()
+                .find_map(|event| match event {
+                    Event::Request(record) if record.status == 504 => Some(record),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(record.wire_len, sent as u64);
+            assert_eq!(record.coding, portway_core::forwarder::Coding::Dcz);
+        });
 }
 
 #[tokio::test]

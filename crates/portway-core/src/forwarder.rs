@@ -1091,7 +1091,6 @@ impl Forwarder {
             {
                 // Close the unread refusal connection immediately rather than
                 // holding it open while re-encoding and dialing the retry.
-                prior_uploaded = prior_uploaded.saturating_add(wire.len() as u64);
                 drop(sent);
                 match reason {
                     DictRefusal::Miss | DictRefusal::Rejected => {
@@ -1116,12 +1115,16 @@ impl Forwarder {
                         headers.remove(dict::STORE_HEADER);
                     }
                 }
-                coding = Coding::Zstd;
                 let source = body.clone();
                 let this = Arc::clone(self);
                 let job = tokio::task::spawn_blocking(move || this.encode(&source, Coding::Zstd));
-                match job.await {
+                let result = job.await;
+                // Until the retry is ready, the flight clock and wire still
+                // describe DCZ. A timeout here must count that frame just once.
+                prior_uploaded = prior_uploaded.saturating_add(wire.len() as u64);
+                match result {
                     Ok(Ok(encoded)) if encoded.len() < body.len() => {
+                        coding = Coding::Zstd;
                         wire = encoded;
                         headers.insert(
                             http::header::CONTENT_ENCODING,
