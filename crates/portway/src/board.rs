@@ -183,7 +183,7 @@ pub struct Board {
     pub recorded: bool,
     upstreams_tally: BTreeMap<String, StatsView>,
     retried_identity: u64,
-    aborted: u64,
+    unrouted_aborts: u64,
     /// How far back the rows on screen reach, when they were read rather than
     /// served: the live process knows its own uptime instead.
     pub coverage: Option<Duration>,
@@ -220,7 +220,7 @@ impl Board {
             recorded: false,
             upstreams_tally: BTreeMap::new(),
             retried_identity: 0,
-            aborted: 0,
+            unrouted_aborts: 0,
             coverage: None,
             seen: 0,
             ok: 0,
@@ -318,10 +318,9 @@ impl Board {
             })
             .collect();
         let mut totals = absorb(&self.models);
-        // Nothing per model can know these — the line names the route, not the
-        // upstream — so they are counted off the replayed lines instead.
+        // Retry messages and older abort messages lack an upstream name.
         totals.retried_identity = self.retried_identity;
-        totals.aborts = self.aborted;
+        totals.aborts = totals.aborts.saturating_add(self.unrouted_aborts);
         self.totals = totals;
         if !window.traffic.is_empty() {
             self.traffic.load(&window.traffic);
@@ -361,17 +360,55 @@ impl Board {
         }
     }
 
-    /// The two counters the request path only ever wrote to the log, read back
-    /// out of the lines the window replayed. Both messages are built in
-    /// `forwarder.rs` and `relay.rs`.
+    /// A body can fail after successful headers. The request row keeps the
+    /// original status, so only the termination log says which peer left.
     fn tally_line(&mut self, message: &str) {
-        if message.ends_with("agent left before the first byte") {
-            self.aborted = self.aborted.saturating_add(1);
+        if let Some((upstream, reason)) = termination(message) {
+            let view = self.upstreams_tally.entry(upstream.to_owned()).or_default();
+            match reason {
+                Termination::Client => view.client_aborts = view.client_aborts.saturating_add(1),
+                Termination::Upstream => {
+                    view.upstream_errors = view.upstream_errors.saturating_add(1);
+                }
+            }
+        } else if message.ends_with("agent left before the first byte") {
+            self.unrouted_aborts = self.unrouted_aborts.saturating_add(1);
         } else if message.contains("resending identity")
             || message.contains("retrying identity once")
         {
             self.retried_identity = self.retried_identity.saturating_add(1);
         }
+    }
+}
+
+enum Termination {
+    Client,
+    Upstream,
+}
+
+/// Read the two diagnostic formats emitted by AbortGuard and RequestLog.
+/// Model routes may contain spaces, so split from the reason at the end.
+fn termination(message: &str) -> Option<(&str, Termination)> {
+    let (_, tail) = message.split_once(" -> ")?;
+    let (prefix, fields) = tail.rsplit_once(" reason=")?;
+    let mut fields = fields.split_whitespace();
+    let (reason, phase) = (fields.next()?, fields.next()?);
+    if phase == "phase=response_headers" && reason == "client_disconnect" {
+        return Some((prefix.strip_prefix("upstream=")?, Termination::Client));
+    }
+    if phase != "phase=response_body" {
+        return None;
+    }
+    let (status, upstream) = prefix.split_once(" | upstream=")?;
+    match reason {
+        "client_disconnect" => Some((upstream, Termination::Client)),
+        // tally_upstream already counts 5xx request rows.
+        "upstream_error" | "upstream_disconnect" | "read_timeout" | "decode_error"
+            if status.parse::<u16>().ok()? < 500 =>
+        {
+            Some((upstream, Termination::Upstream))
+        }
+        _ => None,
     }
 }
 
@@ -935,6 +972,34 @@ mod tests {
                 "{visible}"
             );
         }
+    }
+
+    #[test]
+    fn replay_counts_body_terminations_once_for_each_upstream() {
+        let mut board = Board::new();
+        board.recorded = true;
+        for tail in [
+            "200 | upstream=codex reason=client_disconnect phase=response_body elapsed=2.000s",
+            "upstream=other route reason=client_disconnect phase=response_headers elapsed=0.200s | agent left before the first byte",
+            "200 | upstream=other route reason=upstream_disconnect phase=response_body elapsed=1.000s",
+            "200 | upstream=codex reason=read_timeout phase=response_body elapsed=1.000s",
+            "200 | upstream=codex reason=upstream_error phase=response_body elapsed=1.000s",
+            "200 | upstream=codex reason=decode_error phase=response_body elapsed=1.000s",
+            // A local encode failure is unrelated to the upstream. The
+            // request record already counts 5xx and header failures.
+            "200 | upstream=codex reason=encode_error phase=response_body elapsed=1.000s",
+            "502 | upstream=codex reason=upstream_error phase=response_body elapsed=1.000s",
+            "502 | upstream=codex reason=upstream_error phase=response_headers elapsed=1.000s",
+        ] {
+            board.tally_line(&format!("POST /responses -> {tail}"));
+        }
+        board.tick_recorded(&watch::Window::default());
+        assert_eq!(board.totals.aborts, 2);
+        assert_eq!(board.totals.upstream_errors, 4);
+        assert_eq!(board.upstreams_tally["codex"].client_aborts, 1);
+        assert_eq!(board.upstreams_tally["codex"].upstream_errors, 3);
+        assert_eq!(board.upstreams_tally["other route"].upstream_errors, 1);
+        assert_eq!(board.upstreams_tally["other route"].client_aborts, 1);
     }
 
     #[test]
