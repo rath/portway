@@ -795,6 +795,9 @@ impl State {
     pub fn step_usage_range(&mut self, delta: isize) {
         self.usage_range = self.usage_range.step(delta);
         self.usage_scroll.set(0);
+        // Same-range refreshes can keep their table, but these totals belong
+        // to the previous selection and cannot be shown under the new one.
+        self.usage = None;
         self.read_usage();
     }
 
@@ -807,7 +810,10 @@ impl State {
             self.usage = None;
             self.usage_rates = false;
             self.usage_loading = true;
-            self.usage_error = Some("loading remote usage…".into());
+            self.usage_error = Some(format!(
+                "loading remote usage for {}…",
+                self.usage_range.label()
+            ));
             return;
         }
         if let Some(worker) = &self.usage_worker {
@@ -815,7 +821,7 @@ impl State {
             // even when an older table remains visible during the refresh.
             self.usage_loading = true;
             if self.usage.is_none() {
-                self.usage_error = Some("loading usage…".into());
+                self.usage_error = Some(format!("loading usage for {}…", self.usage_range.label()));
             }
             self.usage_read = Some(Instant::now());
             let _ = worker
@@ -1139,6 +1145,39 @@ mod tests {
         worker.finish(reopened, 4);
         assert!(state.poll_usage());
         assert_eq!(state.usage.as_ref().unwrap().total.requests, 4);
+    }
+
+    #[test]
+    fn switching_usage_ranges_never_labels_a_previous_table_with_the_new_range() {
+        let mut state = State::new();
+        let worker = UsageHarness::new(&mut state);
+        state.open_usage();
+        worker.finish(worker.requests.try_recv().unwrap(), 7);
+        assert!(state.poll_usage());
+
+        // Keep today's table while refreshing today.
+        state.usage_read = Some(Instant::now() - USAGE_REFRESH);
+        state.refresh_usage();
+        let refresh = worker.requests.try_recv().unwrap();
+        assert_eq!(state.usage.as_ref().unwrap().total.requests, 7);
+
+        // Yesterday must not borrow today's counts, even while a refresh
+        // started for today is still in progress.
+        state.step_usage_range(1);
+        let yesterday = worker.requests.try_recv().unwrap();
+        assert_eq!(state.usage_range, spend::Range::Yesterday);
+        assert!(state.usage_loading);
+        assert!(state.usage.is_none());
+        assert_eq!(
+            state.usage_error.as_deref(),
+            Some("loading usage for yesterday…")
+        );
+        worker.finish(refresh, 8);
+        assert!(!state.poll_usage());
+        assert!(state.usage.is_none());
+        worker.finish(yesterday, 3);
+        assert!(state.poll_usage());
+        assert_eq!(state.usage.as_ref().unwrap().total.requests, 3);
     }
 
     #[test]
