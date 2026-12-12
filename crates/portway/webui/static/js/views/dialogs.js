@@ -190,6 +190,7 @@ export function openColumns(ctx) {
 // -------------------------------------------------------------------- stop
 
 export function openStop(ctx) {
+  if (ctx.state.stopped) return;
   const dialog = $("#stop-dialog");
   const { state } = ctx;
   const attached = state.header.mode === "attached";
@@ -222,16 +223,15 @@ export function openStop(ctx) {
   });
   dialogFrame(dialog, attached ? "Stop the daemon" : "Stop the forwarder", body, [cancel, confirm]);
   dialog.onkeydown = (event) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "q") {
-      event.preventDefault();
-      confirm.click();
-    } else if (event.key === " " && event.target instanceof HTMLButtonElement) {
-      return;
-    } else if (event.key.length === 1) {
-      event.preventDefault();
-      dialog.close();
-    }
+    if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return;
+    if (event.key === " " && event.target instanceof HTMLButtonElement) return;
+    // Closing is synchronous. The same key must not reach the page with
+    // the dialog already gone, and a held q is still the first press.
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (event.key === "q") confirm.click();
+    else dialog.close();
   };
   open(dialog);
   cancel.focus();
