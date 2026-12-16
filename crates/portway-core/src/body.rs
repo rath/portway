@@ -101,9 +101,16 @@ struct SlotState {
 pub struct ClockSlot {
     armed: AtomicBool,
     state: Mutex<SlotState>,
+    /// Outlives each request's clock: what one upload learns about the path
+    /// spares the next one its polling.
+    ack_floor: Arc<ack::AckFloor>,
 }
 
 impl ClockSlot {
+    pub(crate) fn ack_floor(&self) -> &ack::AckFloor {
+        &self.ack_floor
+    }
+
     pub fn set(&self, clock: Arc<PhaseClock>) {
         let mut state = self.state.lock().unwrap();
         if let Some(watcher) = state.watcher.take() {
@@ -141,7 +148,7 @@ impl ClockSlot {
             if let Some(watcher) = state.watcher.take() {
                 watcher.abort();
             }
-            state.watcher = ack::spawn_watch_abortable(clock);
+            state.watcher = ack::spawn_watch_abortable(clock, Some(Arc::clone(&self.ack_floor)));
         }
     }
 }

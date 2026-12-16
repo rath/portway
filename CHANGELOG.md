@@ -43,6 +43,11 @@ version may contain breaking changes.
   prose, frames stay within 2% of their previous size in total. At levels
   9–12, a body that exceeds 256 KiB together with its dictionary already
   used `lazy2` and is unchanged.
+- Poll for an upload's acknowledgement only once it can arrive. Portway
+  skips the first three quarters of the shortest round trip seen on the
+  connection, which removes about 70% of the polls on a 300 ms path. The
+  recorded upload time is unchanged, except that one request reads long when
+  a connection's round trip drops by more than a quarter.
 
 ### Fixed
 

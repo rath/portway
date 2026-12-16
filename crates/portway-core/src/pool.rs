@@ -433,7 +433,7 @@ impl Upstream {
         }
 
         let started = Instant::now();
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connect_any(&addrs))
+        let (tcp, handshake) = tokio::time::timeout(CONNECT_TIMEOUT, connect_any(&addrs))
             .await
             .map_err(|_| UpstreamError::Timeout("connect"))?
             .map_err(UpstreamError::Connect)?;
@@ -441,6 +441,10 @@ impl Upstream {
         // millisecond here rides on a 233ms round trip.
         let _ = tcp.set_nodelay(true);
         clock.set_tcp(started.elapsed());
+        // Each handshake crossed the path at least once, which is as soon as
+        // this connection can acknowledge an upload.
+        let slot: Arc<ClockSlot> = Arc::default();
+        slot.ack_floor().observe(handshake);
 
         // Capture the fd before the stream moves into TLS and then into hyper.
         let fd = tcp.as_raw_fd();
@@ -457,12 +461,13 @@ impl Upstream {
                 .await
                 .map_err(|_| UpstreamError::Timeout("tls"))?
                 .map_err(UpstreamError::Connect)?;
-                clock.set_tls(started.elapsed());
+                let secured = started.elapsed();
+                clock.set_tls(secured);
+                slot.ack_floor().observe(secured);
                 Stream::Tls(Box::new(tls))
             }
         };
 
-        let slot: Arc<ClockSlot> = Arc::default();
         let io = TokioIo::new(TimedIo::new(
             stream,
             Arc::clone(&slot),
@@ -578,7 +583,15 @@ fn interleave_families(addrs: &[std::net::SocketAddr]) -> Vec<std::net::SocketAd
     ordered
 }
 
-async fn connect_any(addrs: &[std::net::SocketAddr]) -> io::Result<TcpStream> {
+/// One attempt and how long its own handshake took: the round trip to that
+/// address, without the time spent on the attempts before it.
+async fn connect_timed(addr: std::net::SocketAddr) -> io::Result<(TcpStream, Duration)> {
+    let started = Instant::now();
+    let stream = TcpStream::connect(addr).await?;
+    Ok((stream, started.elapsed()))
+}
+
+async fn connect_any(addrs: &[std::net::SocketAddr]) -> io::Result<(TcpStream, Duration)> {
     let ordered = interleave_families(addrs);
     let mut iter = ordered.into_iter();
     let Some(first) = iter.next() else {
@@ -588,7 +601,7 @@ async fn connect_any(addrs: &[std::net::SocketAddr]) -> io::Result<TcpStream> {
         ));
     };
     let mut pending = tokio::task::JoinSet::new();
-    pending.spawn(async move { TcpStream::connect(first).await });
+    pending.spawn(connect_timed(first));
     let mut last = io::Error::new(io::ErrorKind::AddrNotAvailable, "no address");
     let mut next_addr = iter.next();
 
@@ -597,28 +610,28 @@ async fn connect_any(addrs: &[std::net::SocketAddr]) -> io::Result<TcpStream> {
             tokio::select! {
                 joined = pending.join_next(), if !pending.is_empty() => {
                     match joined {
-                        Some(Ok(Ok(stream))) => return Ok(stream),
+                        Some(Ok(Ok(connected))) => return Ok(connected),
                         Some(Ok(Err(err))) => {
                             last = err;
                             next_addr = iter.next();
-                            pending.spawn(async move { TcpStream::connect(addr).await });
+                            pending.spawn(connect_timed(addr));
                         }
                         Some(Err(err)) => {
                             last = io::Error::other(err);
                             next_addr = iter.next();
-                            pending.spawn(async move { TcpStream::connect(addr).await });
+                            pending.spawn(connect_timed(addr));
                         }
                         None => {}
                     }
                 }
                 _ = tokio::time::sleep(HAPPY_EYEBALLS_DELAY) => {
                     next_addr = iter.next();
-                    pending.spawn(async move { TcpStream::connect(addr).await });
+                    pending.spawn(connect_timed(addr));
                 }
             }
         } else if let Some(joined) = pending.join_next().await {
             match joined {
-                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Ok(connected)) => return Ok(connected),
                 Ok(Err(err)) => last = err,
                 Err(err) => last = io::Error::other(err),
             }
@@ -649,6 +662,20 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first request on a connection is the one most likely to carry a
+    /// whole conversation, so the floor cannot wait for an upload to set it.
+    #[tokio::test]
+    async fn a_dial_seeds_the_acknowledgement_floor_from_its_own_handshake() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = Upstream::new(&url, None).unwrap();
+        let clock = PhaseClock::new();
+        let conn = upstream.dial(&clock).await.unwrap();
+        let floor = conn.slot.ack_floor().seen().expect("seeded at dial");
+        let connect = Duration::from_secs_f64(clock.tcp().unwrap());
+        assert!(floor <= connect, "{floor:?} against a {connect:?} connect");
+    }
 
     #[test]
     fn an_invalid_upstream_authority_never_selects_a_default_port() {
