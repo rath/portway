@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn event_decode_uses_the_same_stream_clock_in_the_browser_and_remote_tui() {
-        use crate::telemetry::StreamTiming;
+        use crate::telemetry::{StreamTiming, TokenProgress};
         use crate::usage::Usage;
 
         let mut turn = sample(
@@ -485,6 +485,8 @@ mod tests {
         record.stream_timing = Some(StreamTiming {
             span: 1.5,
             max_gap: 1.3,
+            chunks: 7,
+            token_progress: None,
         });
         record.usage = Some(Usage {
             completion: 120,
@@ -492,7 +494,43 @@ mod tests {
         });
         let json = event(1, 1.0, &turn);
         assert_eq!(json["decode"], json!({"rate": 80.0, "approx": true}));
-        assert_eq!(json["stream_timing"], json!({"span": 1.5, "max_gap": 1.3}));
+        assert_eq!(
+            json["stream_timing"],
+            json!({"span": 1.5, "max_gap": 1.3, "chunks": 7})
+        );
+
+        // Measured token progress is serialized and wins over the span estimate.
+        let Event::Request(record) = &mut turn else {
+            unreachable!()
+        };
+        let record = Arc::make_mut(record);
+        record.stream_timing = Some(StreamTiming {
+            span: 7.5,
+            max_gap: 1.3,
+            chunks: 9,
+            token_progress: Some(TokenProgress {
+                start_at: 0.2,
+                start_tokens: 20,
+                end_at: 1.2,
+                end_tokens: 120,
+            }),
+        });
+        let measured = event(2, 1.0, &turn);
+        assert_eq!(measured["decode"], json!({"rate": 100.0, "approx": false}));
+        assert_eq!(
+            measured["stream_timing"],
+            json!({
+                "span": 7.5,
+                "max_gap": 1.3,
+                "chunks": 9,
+                "token_progress": {
+                    "start_at": 0.2,
+                    "start_tokens": 20,
+                    "end_at": 1.2,
+                    "end_tokens": 120,
+                }
+            })
+        );
 
         #[cfg(feature = "tui")]
         {
@@ -501,14 +539,24 @@ mod tests {
                 let Event::Request(remote) = wire.into_event() else {
                     panic!("expected a request")
                 };
-                assert_eq!(remote.usage.unwrap().completion, 120);
                 serde_json::to_value(board::decode_rate(&remote)).unwrap()
             };
             assert_eq!(remote_rate(json.clone()), json["decode"]);
-            let mut legacy = json;
+            assert_eq!(remote_rate(measured.clone()), measured["decode"]);
+            // A console older than the new timing fields sends stream timing
+            // without chunks or token_progress; serde defaults fill them in.
+            let mut legacy = json.clone();
             legacy.as_object_mut().unwrap().remove("decode");
-            legacy.as_object_mut().unwrap().remove("stream_timing");
-            assert_eq!(remote_rate(legacy), Value::Null);
+            legacy["stream_timing"]
+                .as_object_mut()
+                .unwrap()
+                .remove("chunks");
+            assert_eq!(remote_rate(legacy), json["decode"]);
+            // A fully legacy event without stream timing reports no rate.
+            let mut old = json;
+            old.as_object_mut().unwrap().remove("decode");
+            old.as_object_mut().unwrap().remove("stream_timing");
+            assert_eq!(remote_rate(old), Value::Null);
         }
     }
 

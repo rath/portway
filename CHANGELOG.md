@@ -24,6 +24,9 @@ version may contain breaking changes.
   toggle it for the session. Cache write costs still count toward totals.
 - Show event model names in bold and keep fallback upstream names dim.
   When the status column is hidden, highlight errors on the timestamp.
+- Measure decode throughput from upstream token progress when available and
+  show dim `~` estimates over the body chunk span otherwise, replacing the
+  arbitrary 0.5s, 1s, 3s and 200ms time cutoffs.
 
 ### Fixed
 

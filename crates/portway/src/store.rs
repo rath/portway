@@ -36,7 +36,7 @@ const QUEUE: usize = 4096;
 const POLL: Duration = Duration::from_millis(200);
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 /// `ts_unix` is the epoch second the row reached the store, not the request's
 /// own clock: the writer's clock is the one the window is measured against.
@@ -81,7 +81,12 @@ CREATE TABLE IF NOT EXISTS requests (
   cache_write_30m_tokens INTEGER,
   cache_write_12h_tokens INTEGER,
   stream_span_ms REAL,
-  stream_max_gap_ms REAL
+  stream_max_gap_ms REAL,
+  stream_chunks INTEGER,
+  stream_token_start_ms REAL,
+  stream_token_start_tokens INTEGER,
+  stream_token_end_ms REAL,
+  stream_token_end_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts_unix);
 CREATE TABLE IF NOT EXISTS logs (
@@ -150,14 +155,26 @@ ALTER TABLE requests ADD COLUMN stream_span_ms REAL;
 ALTER TABLE requests ADD COLUMN stream_max_gap_ms REAL;
 ";
 
+/// v8 -> v9: decoded chunk counts and measured upstream token progress. Prior
+/// rows retain only what they recorded before the upgrade and read the new
+/// columns as NULL.
+const MIGRATE_V8: &str = "
+ALTER TABLE requests ADD COLUMN stream_chunks INTEGER;
+ALTER TABLE requests ADD COLUMN stream_token_start_ms REAL;
+ALTER TABLE requests ADD COLUMN stream_token_start_tokens INTEGER;
+ALTER TABLE requests ADD COLUMN stream_token_end_ms REAL;
+ALTER TABLE requests ADD COLUMN stream_token_end_tokens INTEGER;
+";
+
 const INSERT_REQUEST: &str = "INSERT INTO requests (
   ts_unix, model, method, path, status, dns_ms, tcp_ms, tls_ms, body_len,
   wire_len, coding, upload_ms, ttfb_ms, received, received_wire,
   upstream_encoding, download_ms, complete, prompt_tokens, cached_tokens,
   completion_tokens, reasoning_tokens, received_agent, upstream, tier, max_gap_ms,
   cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_30m_tokens, cache_write_12h_tokens,
-  stream_span_ms, stream_max_gap_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  stream_span_ms, stream_max_gap_ms, stream_chunks, stream_token_start_ms,
+  stream_token_start_tokens, stream_token_end_ms, stream_token_end_tokens
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 const INSERT_LOG: &str = "INSERT INTO logs (ts_unix, level, message) VALUES (?, ?, ?)";
 
@@ -378,7 +395,7 @@ fn open_create(db: &Path) -> Result<Connection, String> {
             } else {
                 const MIGRATIONS: [&str; SCHEMA_VERSION as usize - 1] = [
                     MIGRATE_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6,
-                    MIGRATE_V7,
+                    MIGRATE_V7, MIGRATE_V8,
                 ];
                 MIGRATIONS[version as usize - 1..].concat()
             };
@@ -573,6 +590,23 @@ fn insert(tx: &Transaction<'_>, batch: &[Event]) -> rusqlite::Result<()> {
                     record.usage.and_then(|u| u.cache_write_12h).map(clamp_i64),
                     ms(record.stream_timing.map(|timing| timing.span)),
                     ms(record.stream_timing.map(|timing| timing.max_gap)),
+                    record.stream_timing.map(|timing| i64::from(timing.chunks)),
+                    ms(record
+                        .stream_timing
+                        .and_then(|timing| timing.token_progress)
+                        .map(|progress| progress.start_at)),
+                    record
+                        .stream_timing
+                        .and_then(|timing| timing.token_progress)
+                        .map(|progress| clamp_i64(progress.start_tokens)),
+                    ms(record
+                        .stream_timing
+                        .and_then(|timing| timing.token_progress)
+                        .map(|progress| progress.end_at)),
+                    record
+                        .stream_timing
+                        .and_then(|timing| timing.token_progress)
+                        .map(|progress| clamp_i64(progress.end_tokens)),
                 ])?;
             }
             Event::Log { level, message, .. } => {

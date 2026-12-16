@@ -2543,7 +2543,19 @@ fn detail_lines(t: &Theme, record: &RequestRecord, aliases: &ModelAliases) -> Ve
             board::decode_rate(record)
                 .map(|rate| {
                     if rate.approx {
-                        format!("~{} tok/s (short stream)", human_tok_rate(rate.tok_s))
+                        let stream = record
+                            .stream_timing
+                            .expect("an approximate rate has stream timing");
+                        let span = human_time(stream.span);
+                        if stream.chunks > 0 {
+                            format!(
+                                "~{} tok/s (estimate; {span}, {} chunks)",
+                                human_tok_rate(rate.tok_s),
+                                stream.chunks
+                            )
+                        } else {
+                            format!("~{} tok/s (estimate; {span})", human_tok_rate(rate.tok_s))
+                        }
                     } else {
                         format!("{} tok/s", human_tok_rate(rate.tok_s))
                     }
@@ -2606,7 +2618,7 @@ fn help_lines(t: &Theme) -> Vec<Line<'static>> {
 mod tests {
     use super::*;
     use crate::forwarder::{CompressionIssue, StatsView};
-    use crate::telemetry::{Event, StreamTiming};
+    use crate::telemetry::{Event, StreamTiming, TokenProgress};
     use crate::tui::theme::{TERMINAL, THEMES, WALNUT};
     use crate::usage::Usage;
     use crate::watch;
@@ -3349,13 +3361,20 @@ mod tests {
         // The shared fixture predates upstream stream timing.
         assert_eq!(field_text(&counted, "decode"), "not measured");
 
-        // A streamed answer lasting at least 500ms shows its decode throughput
-        // on the line, in front of the counts, and in the detail popup, and
-        // can also be shown without the wider tokens column.
+        // A streamed answer with measured token progress shows its exact
+        // decode throughput on the line, in front of the counts, and in the
+        // detail popup, and can also be shown without the wider tokens column.
         let mut streamed = counted.clone();
         streamed.stream_timing = Some(StreamTiming {
             span: 7.5,
             max_gap: 0.1,
+            chunks: 10,
+            token_progress: Some(TokenProgress {
+                start_at: 0.0,
+                start_tokens: 0,
+                end_at: 7.5,
+                end_tokens: 891,
+            }),
         });
         let line = request_line(&TERMINAL, &streamed, Columns::ALL, &ModelAliases::new());
         let plain = text(&line);
@@ -3388,48 +3407,36 @@ mod tests {
             "23:41:02 18.2K→  891    99%"
         );
 
-        // Gemini shows a dim estimate below 3s and a settled rate at 3s or
-        // more. Both need enough streaming outside the longest gap.
-        let mut buffered = streamed.clone();
+        // Without token progress the rate is estimated over the whole span
+        // and marked approximate, with the span and chunk count in the popup.
+        let mut estimated = streamed.clone();
+        estimated.stream_timing = Some(StreamTiming {
+            span: 1.5,
+            max_gap: 0.6,
+            chunks: 42,
+            token_progress: None,
+        });
+        assert_eq!(
+            rate_cell(&estimated),
+            Some(("~594".to_string(), Some(WALNUT.dim)))
+        );
+        assert_eq!(
+            field_text(&estimated, "decode"),
+            "~594 tok/s (estimate; 1.50s, 42 chunks)"
+        );
+        estimated.stream_timing.as_mut().unwrap().chunks = 0;
+        assert_eq!(
+            field_text(&estimated, "decode"),
+            "~594 tok/s (estimate; 1.50s)"
+        );
+
+        // A buffered generateContent response carries no stream timing and
+        // therefore no rate.
+        let mut buffered = streamed;
+        buffered.stream_timing = None;
         buffered.path = "/v1internal:generateContent".into();
         assert_eq!(rate_cell(&buffered), None);
         assert_eq!(field_text(&buffered, "decode"), "not measured");
-
-        let mut gemini = streamed;
-        gemini.path = "/v1internal:streamGenerateContent?alt=sse".into();
-        gemini.stream_timing = Some(StreamTiming {
-            span: 0.9,
-            max_gap: 0.4,
-        });
-        assert_eq!(rate_cell(&gemini), None, "too short a stream");
-        assert_eq!(field_text(&gemini, "decode"), "not measured");
-
-        gemini.stream_timing = Some(StreamTiming {
-            span: 1.5,
-            max_gap: 1.45,
-        });
-        assert_eq!(rate_cell(&gemini), None, "a single burst");
-        assert_eq!(field_text(&gemini, "decode"), "not measured");
-
-        gemini.stream_timing = Some(StreamTiming {
-            span: 1.5,
-            max_gap: 0.6,
-        });
-        assert_eq!(
-            rate_cell(&gemini),
-            Some(("~594".to_string(), Some(WALNUT.dim)))
-        );
-        assert_eq!(field_text(&gemini, "decode"), "~594 tok/s (short stream)");
-
-        gemini.stream_timing = Some(StreamTiming {
-            span: 5.0,
-            max_gap: 0.6,
-        });
-        assert_eq!(
-            rate_cell(&gemini),
-            Some(("178".to_string(), Some(WALNUT.events.rate)))
-        );
-        assert_eq!(field_text(&gemini, "decode"), "178 tok/s");
     }
 
     #[test]
@@ -4626,6 +4633,13 @@ mod tests {
         full.stream_timing = Some(StreamTiming {
             span: 7.5,
             max_gap: 0.1,
+            chunks: 10,
+            token_progress: Some(TokenProgress {
+                start_at: 0.0,
+                start_tokens: 0,
+                end_at: 7.5,
+                end_tokens: 891,
+            }),
         });
         // Nothing uploaded, nothing counted, no rate, and a shorter name.
         let mut sparse = record("m", 200);
@@ -4690,6 +4704,13 @@ mod tests {
         full.stream_timing = Some(StreamTiming {
             span: 7.5,
             max_gap: 0.1,
+            chunks: 10,
+            token_progress: Some(TokenProgress {
+                start_at: 0.0,
+                start_tokens: 0,
+                end_at: 7.5,
+                end_tokens: 891,
+            }),
         });
         let mut sparse = record("m", 200);
         sparse.body_len = 0;

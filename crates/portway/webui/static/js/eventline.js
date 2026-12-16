@@ -185,6 +185,17 @@ export function lineText(segments) {
   return segments.map((segment) => segment.text).join("");
 }
 
+/** The decode rate with its estimate basis: span and chunk count when known. */
+function decodeDetail(event, decode) {
+  const rate = `${decode.approx ? "~" : ""}${humanTokRate(decode.rate)} tok/s`;
+  if (!decode.approx) return rate;
+  const timing = event.stream_timing;
+  if (timing == null) return `${rate} (estimate)`;
+  const span = humanTime(timing.span);
+  if (timing.chunks > 0) return `${rate} (estimate; ${span}, ${timing.chunks} chunks)`;
+  return `${rate} (estimate; ${span})`;
+}
+
 /** The detail popup's fields, word for word (tui::view::detail_lines). */
 export function detailFields(event) {
   const optional = (value) => (value == null ? "not measured" : humanTime(value));
@@ -213,7 +224,7 @@ export function detailFields(event) {
       : "not reported"],
     ["decode", decode == null
       ? "not measured"
-      : `${decode.approx ? "~" : ""}${humanTokRate(decode.rate)} tok/s${decode.approx ? " (short stream)" : ""}`],
+      : decodeDetail(event, decode)],
     ["cache writes", writeTokens(usage)],
     ["ended", event.complete
       ? "upstream body finished"

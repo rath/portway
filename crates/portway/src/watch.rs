@@ -28,7 +28,7 @@ use rusqlite::types::Value;
 use crate::forwarder::Coding;
 use crate::logfmt::{self, Level};
 use crate::store;
-use crate::telemetry::{Event, RequestRecord, StreamTiming};
+use crate::telemetry::{Event, RequestRecord, StreamTiming, TokenProgress};
 use crate::usage::Usage;
 
 /// How much history the dashboard loads, and how wide its window then is: one
@@ -42,8 +42,9 @@ const POLL: Duration = Duration::from_millis(1000);
 const PROBE: Duration = Duration::from_millis(500);
 
 /// The recorded rows, most of them as the recorder wrote them. Token counts
-/// only came at schema v2, the named tier at v5 and the longest gap at v6, so
-/// the older layouts read them back as NULL.
+/// only came at schema v2, the named tier at v5, the longest gap at v6, chunk
+/// timing at v8 and chunk counts/token progress at v9, so the older layouts
+/// read them back as NULL (or zero chunks).
 const REQUEST_COLUMNS: &str = "id, ts_unix, model, method, path, status,
     dns_ms, tcp_ms, tls_ms, body_len, wire_len, coding, upload_ms, ttfb_ms,
     received, received_wire, upstream_encoding, download_ms, complete,
@@ -305,10 +306,12 @@ impl Reader {
         } else {
             "NULL, NULL, NULL, NULL, NULL"
         };
-        let stream = if version >= 8 {
-            "stream_span_ms, stream_max_gap_ms"
+        let stream = if version >= 9 {
+            "stream_span_ms, stream_max_gap_ms, stream_chunks, stream_token_start_ms, stream_token_start_tokens, stream_token_end_ms, stream_token_end_tokens"
+        } else if version >= 8 {
+            "stream_span_ms, stream_max_gap_ms, NULL, NULL, NULL, NULL, NULL"
         } else {
-            "NULL, NULL"
+            "NULL, NULL, NULL, NULL, NULL, NULL, NULL"
         };
         let sql = read("requests", &format!("{columns}, {writes}, {stream}"), key);
         let param = match key {
@@ -348,9 +351,38 @@ impl Reader {
                         agent_encoding: None,
                         download: seconds(row.get(17)?),
                         max_gap: seconds(row.get(26)?),
-                        stream_timing: seconds(row.get(32)?)
-                            .zip(seconds(row.get(33)?))
-                            .map(|(span, max_gap)| StreamTiming { span, max_gap }),
+                        stream_timing: {
+                            let chunks = row
+                                .get::<_, Option<i64>>(34)?
+                                .map_or(0, |chunks| chunks.clamp(0, i64::from(u32::MAX)) as u32);
+                            let token_progress = match (
+                                seconds(row.get(35)?),
+                                row.get::<_, Option<i64>>(36)?,
+                                seconds(row.get(37)?),
+                                row.get::<_, Option<i64>>(38)?,
+                            ) {
+                                (
+                                    Some(start_at),
+                                    Some(start_tokens),
+                                    Some(end_at),
+                                    Some(end_tokens),
+                                ) => Some(TokenProgress {
+                                    start_at,
+                                    start_tokens: start_tokens.max(0) as u64,
+                                    end_at,
+                                    end_tokens: end_tokens.max(0) as u64,
+                                }),
+                                _ => None,
+                            };
+                            seconds(row.get(32)?).zip(seconds(row.get(33)?)).map(
+                                |(span, max_gap)| StreamTiming {
+                                    span,
+                                    max_gap,
+                                    chunks,
+                                    token_progress,
+                                },
+                            )
+                        },
                         complete: row.get::<_, i64>(18)? != 0,
                         // Both counts or neither, the same rule the scanner
                         // applies to what the engine reported.
@@ -764,6 +796,13 @@ mod tests {
             stream_timing: Some(StreamTiming {
                 span: 1.5,
                 max_gap: 0.75,
+                chunks: 42,
+                token_progress: Some(TokenProgress {
+                    start_at: 0.25,
+                    start_tokens: 100,
+                    end_at: 1.25,
+                    end_tokens: 891,
+                }),
             }),
             complete: true,
             usage: Some(Usage {
@@ -858,6 +897,11 @@ mod tests {
             .execute_batch(
                 "ALTER TABLE requests DROP COLUMN stream_span_ms;
              ALTER TABLE requests DROP COLUMN stream_max_gap_ms;
+             ALTER TABLE requests DROP COLUMN stream_chunks;
+             ALTER TABLE requests DROP COLUMN stream_token_start_ms;
+             ALTER TABLE requests DROP COLUMN stream_token_start_tokens;
+             ALTER TABLE requests DROP COLUMN stream_token_end_ms;
+             ALTER TABLE requests DROP COLUMN stream_token_end_tokens;
              PRAGMA user_version = 7;",
             )
             .unwrap();
@@ -881,13 +925,52 @@ mod tests {
         let timing = new_request.stream_timing.unwrap();
         recorder.sender().send(record(new_request)).unwrap();
         recorder.shutdown();
-        assert_eq!(store::schema_version(&connection).unwrap(), 8);
+        assert_eq!(store::schema_version(&connection).unwrap(), 9);
         assert_old(&reader.since(0.0).unwrap().0[0]);
         let (new, _) = reader.tail(cursor, Cursor::default()).unwrap();
         let [Stored::Request { record, .. }] = new.as_slice() else {
             panic!("expected only the new request")
         };
         assert_eq!(record.stream_timing, Some(timing));
+    }
+
+    /// A schema-8 file has the chunk timing columns but not the chunk count or
+    /// measured token progress; the reader supplies NULL placeholders and sees
+    /// no progress rather than inventing one.
+    #[test]
+    fn a_schema_eight_file_reads_with_zero_chunks_and_no_token_progress() {
+        let dir = dir("v8-stream");
+        let db = dir.join(store::DB_FILE);
+        let recorder = store::spawn(&dir, 0).unwrap();
+        recorder.sender().send(record(request("23:41:02"))).unwrap();
+        recorder.shutdown();
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE requests DROP COLUMN stream_chunks;
+             ALTER TABLE requests DROP COLUMN stream_token_start_ms;
+             ALTER TABLE requests DROP COLUMN stream_token_start_tokens;
+             ALTER TABLE requests DROP COLUMN stream_token_end_ms;
+             ALTER TABLE requests DROP COLUMN stream_token_end_tokens;
+             PRAGMA user_version = 8;",
+            )
+            .unwrap();
+        drop(connection);
+
+        let reader = Reader::open(&db).unwrap().unwrap();
+        let (rows, _) = reader.since(0.0).unwrap();
+        let Stored::Request { record, .. } = &rows[0] else {
+            panic!("a request row read back as a log row");
+        };
+        assert_eq!(
+            record.stream_timing,
+            Some(StreamTiming {
+                span: 1.5,
+                max_gap: 0.75,
+                chunks: 0,
+                token_progress: None,
+            })
+        );
     }
 
     /// A log row is replayed as its own kind of entry, at its own level — the

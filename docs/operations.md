@@ -299,22 +299,24 @@ prompt cache under `cached`, and the tokens written to that cache under
 `written`. A narrow terminal cuts lines from the right, so the token counts
 go first. Log lines keep the full width.
 
-The `decode` column divides the reported output tokens (including reasoning)
-by the time from the first to the last nonempty decoded upstream body chunk.
-The span includes chunks received during the disconnect grace period and ends
-before any final wait for EOF. A rate requires a completed, successful streaming
-POST, at least two output tokens, and a span of at least 500ms. Portway recognizes
-SSE and NDJSON responses, plus the JSON array returned by Gemini's
-`:streamGenerateContent`. When the content type is missing or mislabeled,
-as on some Codex responses, Portway also recognizes SSE by its data fields.
-Buffered replies, stored-response GETs, and records
-from versions that did not measure upstream chunk timing show no rate.
+The `decode` column shows output decode throughput (including reasoning). When
+the upstream reports cumulative output token counts during a stream, Portway
+measures the rate from the token progress between the first and last
+observations, and shows it without a tilde. Otherwise it estimates the rate as
+reported output tokens divided by the time from the first to the last nonempty
+decoded upstream body chunk, marked with a leading `~`; detail views include
+the span and chunk count. The span includes chunks received during the
+disconnect grace period and ends before any final wait for EOF.
 
-Gemini model, Vertex endpoint, and Cloud Code generation streams need at least
-1s from the first to the last body chunk, with at least 200ms outside their
-single longest gap. Below 3s the rate carries a `~` because the provider may
-buffer output before the first body chunk. Portway measures TTFB when response
-headers arrive. At 3s or more the same gap requirement applies.
+A rate is only shown for a completed, successful streaming POST with at least
+two output tokens and a positive span; structural exclusions aside, no time
+threshold decides whether a rate appears. Portway recognizes SSE and NDJSON
+responses, plus the JSON array returned by Gemini's `:streamGenerateContent`.
+When the content type is missing or mislabeled, as on some Codex responses,
+Portway also recognizes SSE by its data fields. Buffered JSON replies, GETs,
+Gemini `:generateContent`, and old records without upstream stream timing show
+no rate. Estimates use final usage only, so output may have been buffered
+before the first body chunk; the `~` warns that the rate is approximate.
 
 Press `T` to compare a sample request across themes. Move the cursor to preview
 a theme on the whole dashboard. `Enter` saves it in `portway.tui` and `Esc`
@@ -425,7 +427,7 @@ same code, with these views and additions:
 | View | What it adds |
 | --- | --- |
 | Dashboard | Requests in flight, with their phase (upload, prefill, stream), age and progress; a slow prefill (over 30s) or a stalled stream (no bytes for 60s) is flagged. A console attached to another instance cannot see that instance's flights. |
-| Events | An aligned table with a header per field and each request's full method and path, where the terminal shortens known routes to fit; a field no event has filled yet takes no room. Downloads read like uploads: `down` is the answer decoded, `↓ wire` and `↓ saved` what the upstream hop carried and kept off the wire (behind a receiver, its download saving), `to agent` the leg to the agent when the agent asked for a coding, and `↓ gap` the longest silence after the first byte (see below). `tok/s` shows output decode throughput over the upstream body chunks, using the same thresholds and approximate marker as the TUI. Drag the edge of a header to set a column's width; double-click it, or run "Reset column widths", to fit the content again. Widths are kept per browser. Search (`status:5xx`, `model:`, `upstream:`, `route:`, `is:cut`, `is:catalog`, `is:background`, `ttfb:>2s`, `gap:>20s`, `size:>1MB`, `tok:>50K`, `decode:>100`, `-word`, `"phrase"`), CSV and JSON export of the filtered lines, and older lines on request. Model catalog fetches (`GET …/models`), other 2xx non-turn background requests carrying no model or usage, and `INFO` `client_disconnect` logs on non-inference routes count in every total but are hidden by default; press `b` (or click `+bg`) or search `is:background` / `is:catalog` to show them. |
+| Events | An aligned table with a header per field and each request's full method and path, where the terminal shortens known routes to fit; a field no event has filled yet takes no room. Downloads read like uploads: `down` is the answer decoded, `↓ wire` and `↓ saved` what the upstream hop carried and kept off the wire (behind a receiver, its download saving), `to agent` the leg to the agent when the agent asked for a coding, and `↓ gap` the longest silence after the first byte (see below). `tok/s` shows output decode throughput, measured from upstream token progress when available and otherwise estimated over the upstream body chunk span with a `~` marker, matching the TUI. Drag the edge of a header to set a column's width; double-click it, or run "Reset column widths", to fit the content again. Widths are kept per browser. Search (`status:5xx`, `model:`, `upstream:`, `route:`, `is:cut`, `is:catalog`, `is:background`, `ttfb:>2s`, `gap:>20s`, `size:>1MB`, `tok:>50K`, `decode:>100`, `-word`, `"phrase"`), CSV and JSON export of the filtered lines, and older lines on request. Model catalog fetches (`GET …/models`), other 2xx non-turn background requests carrying no model or usage, and `INFO` `client_disconnect` logs on non-inference routes count in every total but are hidden by default; press `b` (or click `+bg`) or search `is:background` / `is:catalog` to show them. |
 | Usage | The terminal's usage screen, refreshed every 5s. |
 | History | `--report` for any window, per model, as tables with CSV, or as the exact text. |
 | Insights | ttfb percentiles and upload savings since the page opened, and each model's share. |

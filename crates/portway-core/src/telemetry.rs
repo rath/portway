@@ -26,6 +26,19 @@ impl Level {
     }
 }
 
+/// Cumulative output tokens observed over a span of seconds.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TokenProgress {
+    /// Seconds from response headers to the first observation with tokens.
+    pub start_at: f64,
+    /// Cumulative output tokens at `start_at`.
+    pub start_tokens: u64,
+    /// Seconds from response headers to the last observed increase.
+    pub end_at: f64,
+    /// Cumulative output tokens at `end_at`.
+    pub end_tokens: u64,
+}
+
 /// Timing of a sequence of chunks, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreamTiming {
@@ -33,6 +46,16 @@ pub struct StreamTiming {
     pub span: f64,
     /// Longest interval between consecutive observations.
     pub max_gap: f64,
+    /// Nonempty decoded upstream body chunks observed; zero when not measured.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chunks: u32,
+    /// Measured output-token progress across those chunks, when it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_progress: Option<TokenProgress>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// One finished request, with the numbers the log line is rendered from.

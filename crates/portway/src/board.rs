@@ -588,27 +588,23 @@ pub fn is_quiet_event(event: &Event) -> bool {
     }
 }
 
-/// Minimum time between upstream body chunks for a decode measurement.
-pub const MIN_DECODE_SECS: f64 = 0.5;
-/// Gemini streams at least this long can display a rate without the approximate marker.
-pub const MIN_GEMINI_DECODE_SECS: f64 = 3.0;
-/// Shortest Gemini stream span that can display an approximate rate.
-pub const MIN_GEMINI_APPROX_DECODE_SECS: f64 = 1.0;
-/// Minimum time outside the longest inter-chunk gap at either Gemini tier.
-pub const MIN_ACTIVE_STREAM_SECS: f64 = 0.2;
-
 /// Reported output tokens per second of observed upstream streaming.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct DecodeRate {
     #[serde(rename = "rate")]
     pub tok_s: f64,
-    /// Short Gemini stream whose first chunk may contain buffered output.
+    /// `true` when estimated from the full stream span rather than measured
+    /// between two cumulative token counts.
     pub approx: bool,
 }
 
-/// Output tokens per second between the first and last upstream stream chunks.
-/// The relay records this interval only on streaming responses. Download and
-/// delivery gaps have different endpoints and cannot fill in older records.
+/// Output tokens per second of observed upstream streaming.
+///
+/// Measured token progress (`end_tokens - start_tokens` over its interval)
+/// wins and is exact. Without it, the rate is estimated over the full chunk
+/// span and marked approximate. The relay records either only on streaming
+/// responses with usage. Download and delivery gaps have different endpoints
+/// and cannot fill in older records.
 pub fn decode_rate(record: &RequestRecord) -> Option<DecodeRate> {
     let stream = record.stream_timing?;
     let completion = record.usage?.completion;
@@ -616,30 +612,31 @@ pub fn decode_rate(record: &RequestRecord) -> Option<DecodeRate> {
         || record.method != Method::POST
         || !(200..300).contains(&record.status)
         || completion < 2
-        || stream.span < MIN_DECODE_SECS
     {
         return None;
     }
-    // The clock measures nanoseconds. Recover those units before subtracting
-    // so a 1.5s span with a 1.3s gap includes exactly 200ms of active time.
-    let span = Duration::try_from_secs_f64(stream.span).ok()?;
-    let gap = Duration::try_from_secs_f64(stream.max_gap).ok()?;
-    let active = span.checked_sub(gap)?;
-    let approx = match generate_action(&record.method, &record.path) {
-        Some("generateContent") => return None,
-        Some("streamGenerateContent") => {
-            if stream.span < MIN_GEMINI_APPROX_DECODE_SECS
-                || active.as_secs_f64() < MIN_ACTIVE_STREAM_SECS
-            {
-                return None;
+    if !stream.span.is_finite() || stream.span <= 0.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(stream.span).ok()?;
+    if let Some(progress) = stream.token_progress
+        && progress.end_tokens > progress.start_tokens
+    {
+        let elapsed = progress.end_at - progress.start_at;
+        if elapsed.is_finite() && elapsed > 0.0 && Duration::try_from_secs_f64(elapsed).is_ok() {
+            let tok_s = (progress.end_tokens - progress.start_tokens) as f64 / elapsed;
+            if tok_s.is_finite() {
+                return Some(DecodeRate {
+                    tok_s,
+                    approx: false,
+                });
             }
-            stream.span < MIN_GEMINI_DECODE_SECS
         }
-        _ => false,
-    };
-    Some(DecodeRate {
-        tok_s: completion as f64 / stream.span,
-        approx,
+    }
+    let tok_s = completion as f64 / stream.span;
+    tok_s.is_finite().then_some(DecodeRate {
+        tok_s,
+        approx: true,
     })
 }
 
@@ -1136,8 +1133,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_rate_separates_settled_approximate_and_unmeasured_streams() {
-        use crate::telemetry::StreamTiming;
+    fn decode_rate_uses_measured_progress_or_full_span_estimates() {
+        use crate::telemetry::{StreamTiming, TokenProgress};
         use crate::usage::Usage;
 
         let base = RequestRecord {
@@ -1177,25 +1174,82 @@ mod tests {
             None,
             "old rows and buffered responses have no stream clock"
         );
-        let with_stream = |span, max_gap| RequestRecord {
-            stream_timing: Some(StreamTiming { span, max_gap }),
+        let with_stream = |stream: StreamTiming| RequestRecord {
+            stream_timing: Some(stream),
             ..base.clone()
         };
-        let measured = with_stream(1.5, 0.2);
+        let estimate = |span| StreamTiming {
+            span,
+            max_gap: 0.0,
+            chunks: 0,
+            token_progress: None,
+        };
+        let measured = with_stream(estimate(1.5));
         assert_eq!(
             decode_rate(&measured),
             Some(DecodeRate {
                 tok_s: 200.0,
+                approx: true
+            })
+        );
+        // Short spans still yield an estimate over the full span.
+        assert_eq!(
+            decode_rate(&with_stream(estimate(0.5))),
+            Some(DecodeRate {
+                tok_s: 600.0,
+                approx: true
+            })
+        );
+        for span in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(decode_rate(&with_stream(estimate(span))), None);
+        }
+
+        // Measured progress wins over the span estimate, even when the span
+        // would give a different rate or is unusable.
+        let progress = |start_at, start_tokens, end_at, end_tokens| StreamTiming {
+            span: 7.5,
+            max_gap: 0.2,
+            chunks: 12,
+            token_progress: Some(TokenProgress {
+                start_at,
+                start_tokens,
+                end_at,
+                end_tokens,
+            }),
+        };
+        assert_eq!(
+            decode_rate(&with_stream(progress(1.0, 100, 1.5, 400))),
+            Some(DecodeRate {
+                tok_s: 600.0,
                 approx: false
             })
         );
-        assert_eq!(decode_rate(&with_stream(0.5, 0.2)).unwrap().tok_s, 600.0);
-        for span in [0.499, 0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(decode_rate(&with_stream(span, 0.0)), None);
+        // A stream needs a positive span even when token progress exists.
+        let mut no_span = progress(1.0, 100, 1.5, 400);
+        no_span.span = 0.0;
+        assert_eq!(decode_rate(&with_stream(no_span)), None);
+        // Degenerate progress falls back to the span estimate.
+        for bad in [
+            progress(1.0, 100, 1.0, 400),
+            progress(1.0, 100, 1.5, 100),
+            progress(1.0, 100, 1.5, 50),
+            progress(1.5, 100, 1.0, 400),
+            progress(1.0, 100, f64::NAN, 400),
+            progress(f64::NAN, 100, 1.5, 400),
+            progress(1.0, 100, f64::INFINITY, 400),
+            progress(0.0, 0, 1.5, 0),
+        ] {
+            let mut stream = bad;
+            stream.span = 1.5;
+            let rate = decode_rate(&with_stream(stream)).unwrap();
+            assert!(rate.approx);
+            assert_eq!(rate.tok_s, 200.0);
         }
-        for gap in [-1.0, 1.6, f64::NAN, f64::INFINITY] {
-            assert_eq!(decode_rate(&with_stream(1.5, gap)), None);
-        }
+        // Both progress and span invalid: nothing to report.
+        let mut both_bad = progress(1.0, 100, 1.0, 400);
+        both_bad.span = f64::NAN;
+        assert_eq!(decode_rate(&with_stream(both_bad)), None);
+
         for invalid in [
             RequestRecord {
                 complete: false,
@@ -1221,6 +1275,8 @@ mod tests {
             tiny.usage.as_mut().unwrap().completion = completion;
             assert_eq!(decode_rate(&tiny), None);
         }
+        // Gemini generateContent responses are not streamed, so they carry no
+        // stream timing to measure from.
         for resource in [
             "/agy/v1internal",
             "/v1beta/models/model-a",
@@ -1229,25 +1285,19 @@ mod tests {
             "/v1/endpoints/123",
         ] {
             let mut record = measured.clone();
+            record.stream_timing = None;
             record.path = format!("{resource}:generateContent?alt=json");
             assert_eq!(decode_rate(&record), None, "{resource}");
             record.path = format!("{resource}:streamGenerateContent?alt=sse");
-            for (span, gap, tier) in [
-                (0.99, 0.3, None),
-                (1.0, 0.8, Some(true)),
-                (1.5, 1.3, Some(true)),
-                (1.5, 1.300_000_001, None),
-                (2.2, 2.0, Some(true)),
-                (3.0, 2.8, Some(false)),
-                (3.25, 3.25, None),
-            ] {
-                record.stream_timing = Some(StreamTiming { span, max_gap: gap });
-                assert_eq!(
-                    decode_rate(&record).map(|rate| rate.approx),
-                    tier,
-                    "{resource}, {span} / {gap}"
-                );
-            }
+            record.stream_timing = Some(estimate(1.5));
+            assert_eq!(
+                decode_rate(&record),
+                Some(DecodeRate {
+                    tok_s: 200.0,
+                    approx: true
+                }),
+                "{resource}"
+            );
         }
     }
 }

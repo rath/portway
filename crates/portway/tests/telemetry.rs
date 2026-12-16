@@ -159,7 +159,11 @@ async fn the_counts_the_engine_reported_reach_the_record() {
     // The streamed reply carries no cache detail, and reports the thinking
     // beside the totals instead of under `completion_tokens_details`.
     let streamed = next_request().await;
-    assert!(streamed.stream_timing.is_some());
+    let timing = streamed
+        .stream_timing
+        .expect("a streamed answer has a clock");
+    assert!(timing.chunks > 0, "{streamed:?}");
+    assert!(timing.token_progress.is_none(), "{streamed:?}");
     assert_eq!(
         streamed.usage,
         expected.map(|usage| Usage {
@@ -270,13 +274,18 @@ async fn only_streaming_generation_responses_get_an_upstream_clock() {
         if measured {
             let timing = record.stream_timing.unwrap();
             assert!(timing.span >= 0.5 && timing.max_gap >= 0.5, "{record:?}");
+            assert!(timing.chunks > 0, "{record:?}");
+            assert!(timing.token_progress.is_none(), "{record:?}");
         }
         #[cfg(any(feature = "tui", feature = "web"))]
         {
             let rate = portway::board::decode_rate(&record);
             assert_eq!(rate.is_some(), measured, "{record:?}");
-            if path == vertex && measured {
-                assert!(rate.unwrap().approx);
+            if let Some(rate) = rate {
+                assert!(
+                    rate.approx,
+                    "final-only usage is estimated from the span: {record:?}"
+                );
             }
         }
     }
@@ -308,11 +317,96 @@ async fn usage_read_during_disconnect_grace_uses_the_whole_upstream_span() {
     let stream = record.stream_timing.unwrap();
     assert!(delivery >= 0.5, "{record:?}");
     assert!(stream.span - delivery >= 0.5, "{record:?}");
+    assert!(stream.chunks >= 3, "the grace chunk is counted: {record:?}");
     #[cfg(any(feature = "tui", feature = "web"))]
-    assert_eq!(
-        portway::board::decode_rate(&record).unwrap().tok_s,
-        120.0 / stream.span
+    {
+        let rate = portway::board::decode_rate(&record).unwrap();
+        assert!(rate.approx);
+        assert_eq!(rate.tok_s, 120.0 / stream.span);
+    }
+}
+
+/// Cumulative output tokens reported across chunks measure the decode rate.
+#[tokio::test]
+async fn token_progress_across_chunks_yields_a_measured_decode_rate() {
+    let _guard = sink().await;
+    let up = upstream(
+        Health::JsonBare,
+        Reply::TimedChunks {
+            content_type: Some("text/event-stream"),
+            parts: &[
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":10}}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n\n",
+            ],
+            gap_ms: 200,
+        },
+    )
+    .await;
+    let fwd = common::single(&up.base, &[]).await;
+    let answer = fwd
+        .post("/v1/chat/completions", Bytes::from_static(b"{}"))
+        .await;
+    assert_eq!(answer.status, 200);
+    let record = next_request().await;
+    assert!(record.complete, "{record:?}");
+    let timing = record.stream_timing.expect("a stream has timing");
+    assert!(timing.chunks >= 2, "{record:?}");
+    let progress = timing
+        .token_progress
+        .expect("tokens advanced across chunks");
+    assert_eq!((progress.start_tokens, progress.end_tokens), (10, 120));
+    assert!(progress.end_at > progress.start_at, "{progress:?}");
+    assert!(
+        progress.end_at - progress.start_at < 0.5,
+        "a short stream needs no cutoff: {progress:?}"
     );
+    #[cfg(any(feature = "tui", feature = "web"))]
+    {
+        let rate = portway::board::decode_rate(&record).expect("a measured rate");
+        assert!(!rate.approx, "{record:?}");
+        let expected = 110.0 / (progress.end_at - progress.start_at);
+        assert!(
+            (rate.tok_s - expected).abs() <= expected * 1e-9,
+            "rate {} vs {expected}",
+            rate.tok_s
+        );
+    }
+}
+
+/// A short stream whose usage only arrives in its last chunk gets a
+/// span-based estimate: the old half-second cutoff is gone.
+#[tokio::test]
+async fn final_only_usage_on_a_short_stream_still_gets_an_estimated_rate() {
+    let _guard = sink().await;
+    let up = upstream(
+        Health::JsonBare,
+        Reply::TimedChunks {
+            content_type: Some("text/event-stream"),
+            parts: &[
+                "data: {\"choices\":[]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n\n",
+            ],
+            gap_ms: 100,
+        },
+    )
+    .await;
+    let fwd = common::single(&up.base, &[]).await;
+    let answer = fwd
+        .post("/v1/chat/completions", Bytes::from_static(b"{}"))
+        .await;
+    assert_eq!(answer.status, 200);
+    let record = next_request().await;
+    assert!(record.complete, "{record:?}");
+    let timing = record.stream_timing.expect("a stream has timing");
+    assert!(timing.chunks >= 2, "{record:?}");
+    assert!(timing.token_progress.is_none(), "{record:?}");
+    assert!(timing.span > 0.0 && timing.span < 0.5, "{record:?}");
+    #[cfg(any(feature = "tui", feature = "web"))]
+    {
+        let rate = portway::board::decode_rate(&record).expect("an estimated rate");
+        assert!(rate.approx, "{record:?}");
+        assert_eq!(rate.tok_s, 120.0 / timing.span);
+    }
 }
 
 #[tokio::test]
@@ -607,6 +701,8 @@ async fn the_gap_ends_when_the_agent_does() {
     let stream = waited.stream_timing.unwrap();
     assert_eq!(stream.span, 0.0, "only one upstream body chunk");
     assert_eq!(stream.max_gap, 0.0);
+    assert_eq!(stream.chunks, 1);
+    assert!(stream.token_progress.is_none(), "{waited:?}");
 
     fwd.read_then_abort("/v1/chat/completions", chat_body("model-alpha"), 1)
         .await;

@@ -21,7 +21,7 @@ const request = (overrides = {}) => ({
   body_len: 471859, wire_len: 113246, coding: "zstd", upload: 0.012, ttfb: 0.84,
   received: 2048, received_wire: 900, received_agent: 2048,
   upstream_encoding: "gzip", agent_encoding: null, download: 1.5, max_gap: 0.4, complete: true,
-  stream_timing: { span: 1.5, max_gap: 0.4 }, decode: { rate: 594, approx: false },
+  stream_timing: { span: 1.5, max_gap: 0.4, chunks: 42 }, decode: { rate: 594, approx: false },
   usage: { prompt: 91234, cached: 91100, completion: 891, reasoning: null },
   trouble: false, flight: 7,
   ...overrides,
@@ -55,12 +55,24 @@ test("a request line reads like the terminal's", () => {
     eventLine(shortGemini, new Set(["decode"])),
     [{ text: "~594", tone: "dim" }, { text: " ", tone: null }, { text: "tok/s", tone: "dim" }],
   );
-  assert.equal(Object.fromEntries(detailFields(shortGemini)).decode, "~594 tok/s (short stream)");
+  assert.equal(Object.fromEntries(detailFields(shortGemini)).decode, "~594 tok/s (estimate; 1.50s, 42 chunks)");
+  assert.equal(
+    Object.fromEntries(detailFields(request({ decode: { rate: 594, approx: true }, stream_timing: { span: 1.5, max_gap: 0.4, chunks: 0 } }))).decode,
+    "~594 tok/s (estimate; 1.50s)",
+  );
+  assert.equal(
+    Object.fromEntries(detailFields(request({ decode: { rate: 594, approx: true }, stream_timing: null }))).decode,
+    "~594 tok/s (estimate)",
+  );
+  assert.equal(Object.fromEntries(detailFields(request())).decode, "594 tok/s");
   const approxCell = CELLS.find((c) => c.key === "decode").read(shortGemini);
   assert.equal(approxCell.text, "~594");
   assert.equal(approxCell.tone, "dim");
   assert.match(approxCell.title, /891 out \/ 1\.50s/);
+  assert.match(approxCell.title, /estimate, final usage only/);
   assert.match(approxCell.title, /before the first body chunk/);
+  const noTiming = CELLS.find((c) => c.key === "decode").read(request({ decode: { rate: 594, approx: true }, stream_timing: null }));
+  assert.match(noTiming.title, /891 out \/ not measured/);
 });
 
 test("marks take a separator's place, and off fields close their gap", () => {
