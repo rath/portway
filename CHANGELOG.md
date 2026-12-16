@@ -7,12 +7,13 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
 ### Breaking changes
 
 - `portway-core` adds `chunks` and `token_progress` to `StreamTiming`. Add
   `..StreamTiming::default()` to two-field literals and `..` to exhaustive
-  patterns. This change requires a minor release under the pre-1.0 version
-  policy.
+  patterns.
 - Recording upgrades SQLite to schema 9. Earlier recorders cannot start on
   the upgraded file. See [rollback preparation](docs/operations.md#recording-and-reports).
 
@@ -750,7 +751,8 @@ The first public release.
   FAQ; the request compression protocol; a security policy; and contribution
   guidelines.
 
-[Unreleased]: https://github.com/rath/portway/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/rath/portway/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/rath/portway/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/rath/portway/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/rath/portway/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/rath/portway/compare/v0.6.0...v0.6.1
