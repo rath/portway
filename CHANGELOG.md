@@ -43,7 +43,9 @@ version may contain breaking changes.
   body took 3.5 ms to compress and now takes 0.3 ms. On source code and
   prose, frames stay within 2% of their previous size in total. At levels
   9–12, a body that exceeds 256 KiB together with its dictionary already
-  used `lazy2` and is unchanged.
+  used `lazy2` and is unchanged. Levels 13–19 used a tree strategy at every
+  size and give up more ratio: at level 19, a 580 KB body now compresses in
+  2 ms instead of 60 ms, and its 3 KB frame is about 9% larger.
 - Poll for an upload's acknowledgement only once it can arrive. Portway
   skips the first three quarters of the shortest round trip seen on the
   connection, which removes about 70% of the polls on a 300 ms path. The
