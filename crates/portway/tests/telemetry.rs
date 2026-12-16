@@ -373,6 +373,83 @@ async fn token_progress_across_chunks_yields_a_measured_decode_rate() {
     }
 }
 
+/// Output can precede the first complete usage report. The middle chunk only
+/// reports input, so it must not move the clock at either end of the stream.
+#[tokio::test]
+async fn output_before_input_starts_the_clock_even_when_the_last_count_arrives_in_grace() {
+    let _guard = sink().await;
+    let up = upstream(
+        Health::JsonBare,
+        Reply::TimedChunks {
+            content_type: Some("text/event-stream"),
+            parts: &[
+                "data: {\"usage\":{\"output_tokens\":10}}\n\n",
+                "data: {\"usage\":{\"input_tokens\":20}}\n\n",
+                "data: {\"usage\":{\"output_tokens\":120}}\n\n",
+            ],
+            gap_ms: 100,
+        },
+    )
+    .await;
+    let fwd = common::single(&up.base, &[]).await;
+    for disconnect in [false, true] {
+        let body = Bytes::from_static(b"{}");
+        if disconnect {
+            fwd.read_then_abort("/v1/messages", body, 2).await;
+        } else {
+            assert_eq!(fwd.post("/v1/messages", body).await.status, 200);
+        }
+        let record = next_request().await;
+        let usage = record.usage.unwrap();
+        assert_eq!((usage.prompt, usage.completion), (20, 120));
+        let stream = record.stream_timing.unwrap();
+        let progress = stream.token_progress.unwrap();
+        assert_eq!((progress.start_tokens, progress.end_tokens), (10, 120));
+        let elapsed = progress.end_at - progress.start_at;
+        assert!((elapsed - stream.span).abs() < 1e-9, "{record:?}");
+        if disconnect {
+            assert!(elapsed > record.download.unwrap(), "{record:?}");
+        }
+        #[cfg(any(feature = "tui", feature = "web"))]
+        {
+            let rate = portway::board::decode_rate(&record).unwrap();
+            assert!(!rate.approx);
+            assert_eq!(rate.tok_s, 110.0 / elapsed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_downward_revision_keeps_final_usage_and_discards_measured_progress() {
+    let _guard = sink().await;
+    let up = upstream(
+        Health::JsonBare,
+        Reply::TimedChunks {
+            content_type: Some("text/event-stream"),
+            parts: &[
+                "data: {\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":10}}\n\n",
+                "data: {\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":120}}\n\n",
+                "data: {\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":20}}\n\n",
+            ],
+            gap_ms: 50,
+        },
+    )
+    .await;
+    let fwd = common::single(&up.base, &[]).await;
+    fwd.post("/v1/chat/completions", Bytes::from_static(b"{}"))
+        .await;
+    let record = next_request().await;
+    assert_eq!(record.usage.unwrap().completion, 20);
+    let stream = record.stream_timing.unwrap();
+    assert_eq!(stream.token_progress, None, "{record:?}");
+    #[cfg(any(feature = "tui", feature = "web"))]
+    {
+        let rate = portway::board::decode_rate(&record).unwrap();
+        assert!(rate.approx);
+        assert_eq!(rate.tok_s, 20.0 / stream.span);
+    }
+}
+
 /// A short stream whose usage only arrives in its last chunk gets a
 /// span-based estimate: the old half-second cutoff is gone.
 #[tokio::test]

@@ -39,8 +39,28 @@ pub struct TokenProgress {
     pub end_tokens: u64,
 }
 
-/// Timing of a sequence of chunks, in seconds.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+impl TokenProgress {
+    /// Check the interval against final usage, including when replaying
+    /// records that may have kept an earlier, higher count.
+    pub fn is_valid_for(&self, completion: u64) -> bool {
+        self.end_tokens == completion
+            && self.end_tokens > self.start_tokens
+            && self.start_at >= 0.0
+            && self.end_at.is_finite()
+            && self.end_at > self.start_at
+    }
+}
+
+/// Timing of a sequence of chunks, in seconds. For observations with only
+/// the two durations, leave the additional measurements at their defaults.
+///
+/// ```
+/// use portway_core::telemetry::StreamTiming;
+/// let timing = StreamTiming { span: 1.5, max_gap: 0.2, ..StreamTiming::default() };
+/// assert_eq!(timing.chunks, 0);
+/// assert_eq!(timing.token_progress, None);
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreamTiming {
     /// Time from the first observation to the last.
     pub span: f64,

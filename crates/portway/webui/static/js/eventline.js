@@ -3,7 +3,7 @@
 // view turns into spans. Pure, so the line can be tested without a page.
 
 import { displayModel } from "./modelnames.js";
-import { human, humanCount, humanTime, humanTokRate, label, ratio, share, writeTokens } from "./format.js";
+import { decodeSpan, human, humanCount, humanTime, humanTokRate, label, ratio, share, writeTokens } from "./format.js";
 
 /**
  * Every field a request line can carry, in draw order (tui::state::COLUMNS).
@@ -191,7 +191,7 @@ function decodeDetail(event, decode) {
   if (!decode.approx) return rate;
   const timing = event.stream_timing;
   if (timing == null) return `${rate} (estimate)`;
-  const span = humanTime(timing.span);
+  const span = decodeSpan(timing.span);
   if (timing.chunks > 0) return `${rate} (estimate; ${span}, ${timing.chunks} chunks)`;
   return `${rate} (estimate; ${span})`;
 }

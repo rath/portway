@@ -19,7 +19,7 @@ use crate::forwarder::{Coding, InFlight, Stats};
 use crate::pool::Lease;
 use crate::telemetry::{Event, RequestRecord, StreamTiming, Telemetry, TokenProgress};
 use crate::time;
-use crate::usage::{self, Usage};
+use crate::usage;
 
 /// One SSE gap may span a whole long prefill.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(600);
@@ -252,10 +252,9 @@ pub struct RequestLog {
     /// False until the upstream body ends on its own: an abort, an upstream
     /// error or a read timeout leaves it false.
     complete: bool,
-    /// What the upstream said the answer cost. Read out of the body as it is
-    /// relayed, and only recorded once that body ended on its own: an engine
-    /// reports the counts in its last chunk, so a cut-short answer has none.
-    usage: Option<Usage>,
+    /// Scan every decoded chunk, including the grace drain. Only a complete
+    /// response can publish its usage.
+    usage: usage::Scanner,
     stats: Arc<Stats>,
     /// Kept alive so the request counts as in flight for the whole relay.
     _in_flight: InFlight,
@@ -310,7 +309,7 @@ impl RequestLog {
             token_progress: None,
             format: StreamFormat::Other,
             complete: false,
-            usage: None,
+            usage: usage::Scanner::default(),
             stats,
             _in_flight: in_flight,
         }
@@ -318,6 +317,11 @@ impl RequestLog {
 
     /// The same numbers the log line renders, for an in-process observer.
     fn record(&self) -> RequestRecord {
+        let usage = if self.complete {
+            self.usage.usage()
+        } else {
+            None
+        };
         RequestRecord {
             stamp: time::stamp(),
             upstream: self.upstream.clone(),
@@ -341,25 +345,9 @@ impl RequestLog {
             agent_encoding: self.agent_coding.map(str::to_owned),
             download: self.delivery.map(|timing| timing.span),
             max_gap: self.delivery.map(|timing| timing.max_gap),
-            stream_timing: if matches!(self.format, StreamFormat::Streaming)
-                && self.complete
-                && self.usage.is_some()
-            {
-                self.last_chunk
-                    .and_then(|last| self.timing_until(last))
-                    .map(|timing| StreamTiming {
-                        chunks: self.chunks,
-                        token_progress: self.token_progress.filter(|progress| {
-                            progress.end_tokens > progress.start_tokens
-                                && progress.end_at > progress.start_at
-                        }),
-                        ..timing
-                    })
-            } else {
-                None
-            },
+            stream_timing: usage.and_then(|u| self.stream_timing(u.completion)),
             complete: self.complete,
-            usage: self.usage,
+            usage,
             flight: Some(self._in_flight.flight().id()),
         }
     }
@@ -392,27 +380,46 @@ impl RequestLog {
             .down_bytes
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         self.format.observe(data);
+        self.usage.push(data);
+        if matches!(self.format, StreamFormat::Streaming) {
+            self.observe_tokens(now);
+        }
     }
 
-    /// Record the upstream's cumulative output tokens observed after a chunk.
-    fn observe_tokens(&mut self, completion: Option<u64>) {
-        let Some(n) = completion else { return };
-        let now = self.started.elapsed().as_secs_f64();
+    /// Use the chunk arrival time for both clocks. Equal counts (including
+    /// input-only updates) leave the last increase at its original time.
+    fn observe_tokens(&mut self, now: Instant) {
+        let Some(n) = self.usage.cumulative_output() else {
+            self.token_progress = None;
+            return;
+        };
+        let at = now.duration_since(self.started).as_secs_f64();
         match self.token_progress.as_mut() {
             None => {
                 self.token_progress = Some(TokenProgress {
-                    start_at: now,
+                    start_at: at,
                     start_tokens: n,
-                    end_at: now,
+                    end_at: at,
                     end_tokens: n,
                 });
             }
             Some(progress) if n > progress.end_tokens => {
-                progress.end_at = now;
+                progress.end_at = at;
                 progress.end_tokens = n;
             }
             Some(_) => {}
         }
+    }
+
+    fn stream_timing(&self, completion: u64) -> Option<StreamTiming> {
+        if !matches!(self.format, StreamFormat::Streaming) {
+            return None;
+        }
+        Some(StreamTiming {
+            chunks: self.chunks,
+            token_progress: self.token_progress.filter(|p| p.is_valid_for(completion)),
+            ..self.timing_until(self.last_chunk?)?
+        })
     }
 
     fn timing_until(&self, end: Instant) -> Option<StreamTiming> {
@@ -424,8 +431,7 @@ impl RequestLog {
                 .max_chunk_gap
                 .max(end.saturating_duration_since(self.last_chunk?))
                 .as_secs_f64(),
-            chunks: 0,
-            token_progress: None,
+            ..StreamTiming::default()
         })
     }
 
@@ -493,8 +499,6 @@ pub struct RelayBody {
     /// Set when the agent offered a coding: every decoded chunk is re-encoded
     /// on its way out, so the hop costs the agent less than the answer.
     encoder: Option<Encoder>,
-    /// Reads the engine's usage object out of the decoded stream as it passes.
-    usage: usage::Scanner,
     lease: Option<Lease>,
     log: Option<RequestLog>,
     deadline: Pin<Box<tokio::time::Sleep>>,
@@ -512,7 +516,6 @@ impl RelayBody {
             upstream: Some(upstream),
             decoder,
             encoder,
-            usage: usage::Scanner::default(),
             lease: Some(lease),
             log: Some(log),
             deadline: Box::pin(tokio::time::sleep(READ_TIMEOUT)),
@@ -522,9 +525,9 @@ impl RelayBody {
     /// Observe the response format and Kimi's cache-write lifetime headers.
     pub fn usage_headers(mut self, headers: &HeaderMap) -> Self {
         let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-        self.usage
-            .header_writes(value(usage::WRITE_5M_HEADER), value(usage::WRITE_1H_HEADER));
         if let Some(log) = self.log.as_mut() {
+            log.usage
+                .header_writes(value(usage::WRITE_5M_HEADER), value(usage::WRITE_1H_HEADER));
             log.format = StreamFormat::from_response(&log.method, &log.path, log.status, headers);
         }
         self
@@ -551,7 +554,6 @@ impl RelayBody {
         if let Some(log) = self.log.as_mut() {
             log.end_reason.get_or_insert(reason);
             log.complete = false;
-            log.usage = None;
         }
         self.finish();
     }
@@ -587,7 +589,6 @@ impl Drop for RelayBody {
         runtime.spawn(drain(
             upstream,
             std::mem::replace(&mut self.decoder, Decoder::identity()),
-            std::mem::take(&mut self.usage),
             self.lease.take(),
             self.log.take(),
         ));
@@ -602,7 +603,6 @@ impl Drop for RelayBody {
 async fn drain(
     mut upstream: Incoming,
     mut decoder: Decoder,
-    mut usage: usage::Scanner,
     mut lease: Option<Lease>,
     mut log: Option<RequestLog>,
 ) {
@@ -653,10 +653,6 @@ async fn drain(
             if let Some(log) = log.as_mut() {
                 log.received_chunk(&decoded);
             }
-            usage.push(&decoded);
-            if let Some(log) = log.as_mut() {
-                log.observe_tokens(usage.usage().map(|u| u.completion));
-            }
             // More than a closing event: the engine is still generating.
             more += decoded.len() as u64;
             if more > GRACE_BYTES {
@@ -677,7 +673,6 @@ async fn drain(
         if let Some(log) = log.as_mut() {
             log.complete = true;
             log.end_reason = None;
-            log.usage = usage.usage();
         }
         if let Some(lease) = lease.as_mut() {
             lease.release();
@@ -714,11 +709,6 @@ impl Body for RelayBody {
                     }
                     if let Some(log) = self.log.as_mut() {
                         log.received_chunk(&decoded);
-                    }
-                    self.usage.push(&decoded);
-                    let completion = self.usage.usage().map(|u| u.completion);
-                    if let Some(log) = self.log.as_mut() {
-                        log.observe_tokens(completion);
                     }
                     let payload = match self.encoder.as_mut() {
                         Some(encoder) => match encoder.push(&decoded) {
@@ -769,10 +759,8 @@ impl Body for RelayBody {
                     }
                     // The engine reports the counts in its last chunk, so the
                     // body ending is what makes them this answer's.
-                    let usage = self.usage.usage();
                     if let Some(log) = self.log.as_mut() {
                         log.complete = true;
-                        log.usage = usage;
                     }
                     // The codec's epilogue is the agent's last frame: without it
                     // the stream it decodes would be truncated. `finish` takes
@@ -975,20 +963,21 @@ mod tests {
             Arc::clone(&telemetry),
         );
         log.format = StreamFormat::Streaming;
-        log.complete = true;
-        log.usage = Some(Usage::default());
         log.received_chunk(b"data: one\n\n");
-        log.received_chunk(b"data: two\n\n");
+        log.received_chunk(b"data: {\"usage\":{\"input_tokens\":20,\"output_tokens\":12}}\n\n");
         log.finish_delivery();
 
         let delivery = log.delivery.expect("delivery timing");
         assert_eq!((delivery.chunks, delivery.token_progress), (0, None));
+        let cut = log.record();
+        assert!(cut.usage.is_none() && cut.stream_timing.is_none());
+        log.complete = true;
 
         log.token_progress = Some(TokenProgress {
             start_at: 1.0,
             start_tokens: 10,
             end_at: 1.0,
-            end_tokens: 10,
+            end_tokens: 12,
         });
         let timing = log.record().stream_timing.expect("stream timing");
         assert_eq!(timing.chunks, 2);
@@ -996,9 +985,9 @@ mod tests {
 
         log.token_progress = Some(TokenProgress {
             start_at: 1.0,
-            start_tokens: 10,
+            start_tokens: 12,
             end_at: 1.2,
-            end_tokens: 10,
+            end_tokens: 12,
         });
         let timing = log.record().stream_timing.expect("stream timing");
         assert_eq!(timing.token_progress, None);

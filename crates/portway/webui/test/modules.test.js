@@ -75,6 +75,40 @@ test("a request line reads like the terminal's", () => {
   assert.match(noTiming.title, /891 out \/ not measured/);
 });
 
+test("decode tooltips explain the interval used for the rate", () => {
+  const cell = CELLS.find((c) => c.key === "decode");
+  const measured = request({
+    usage: { prompt: 20, completion: 120 },
+    stream_timing: {
+      span: 7.5, max_gap: 1.3, chunks: 9,
+      token_progress: { start_at: 0.2, start_tokens: 20, end_at: 1.2, end_tokens: 120 },
+    },
+    decode: { rate: 100, approx: false },
+  });
+  assert.equal(cell.read(measured).title, "100 out / 1.00s (100.0 tok/s)");
+  // A replayed event may have stale progress that the server has rejected.
+  const estimate = { ...measured, decode: { rate: 16, approx: true } };
+  assert.match(cell.read(estimate).title, /^120 out \/ 7\.50s \(~16\.0 tok\/s/);
+});
+
+test("positive sub-millisecond decode intervals never read as zero", () => {
+  const cell = CELLS.find((c) => c.key === "decode");
+  const estimate = request({
+    stream_timing: { span: 0.0001, chunks: 2 },
+    decode: { rate: 8910000, approx: true },
+  });
+  assert.match(Object.fromEntries(detailFields(estimate)).decode, /<1ms, 2 chunks/);
+  assert.match(cell.read(estimate).title, /891 out \/ <1ms/);
+  const measured = request({
+    stream_timing: {
+      span: 0.1, chunks: 3,
+      token_progress: { start_at: 0, start_tokens: 890, end_at: 0.0005, end_tokens: 891 },
+    },
+    decode: { rate: 2000, approx: false },
+  });
+  assert.equal(cell.read(measured).title, "1 out / <1ms (2000.0 tok/s)");
+});
+
 test("marks take a separator's place, and off fields close their gap", () => {
   const cut = request({ complete: false, handshake: 0.03, dns: 0.01, tcp: 0.01, tls: 0.01, reused: false });
   assert.equal(

@@ -7,6 +7,15 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `portway-core` adds `chunks` and `token_progress` to `StreamTiming`. Add
+  `..StreamTiming::default()` to two-field literals and `..` to exhaustive
+  patterns. This change requires a minor release under the pre-1.0 version
+  policy.
+- Recording upgrades SQLite to schema 9. Earlier recorders cannot start on
+  the upgraded file. See [rollback preparation](docs/operations.md#recording-and-reports).
+
 ### Added
 
 - Add the Walnut TUI theme with ivory text and amber highlights. Press `T`
@@ -30,6 +39,10 @@ version may contain breaking changes.
 
 ### Fixed
 
+- Start decode timing at the first output count even when the input count
+  arrives later. If the count falls, estimate from final usage. Show the
+  measured interval in the web tooltip and label positive intervals below
+  one millisecond as `<1ms` in both dashboards.
 - Widen the upstream table's byte columns for large totals so five-digit
   megabyte values keep their leading digit.
 

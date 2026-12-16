@@ -600,8 +600,8 @@ pub struct DecodeRate {
 
 /// Output tokens per second of observed upstream streaming.
 ///
-/// Measured token progress (`end_tokens - start_tokens` over its interval)
-/// wins and is exact. Without it, the rate is estimated over the full chunk
+/// Measured token progress must agree with the final usage. Without a
+/// reliable interval the rate is estimated over the full chunk
 /// span and marked approximate. The relay records either only on streaming
 /// responses with usage. Download and delivery gaps have different endpoints
 /// and cannot fill in older records.
@@ -619,11 +619,9 @@ pub fn decode_rate(record: &RequestRecord) -> Option<DecodeRate> {
         return None;
     }
     Duration::try_from_secs_f64(stream.span).ok()?;
-    if let Some(progress) = stream.token_progress
-        && progress.end_tokens > progress.start_tokens
-    {
+    if let Some(progress) = stream.token_progress.filter(|p| p.is_valid_for(completion)) {
         let elapsed = progress.end_at - progress.start_at;
-        if elapsed.is_finite() && elapsed > 0.0 && Duration::try_from_secs_f64(elapsed).is_ok() {
+        if Duration::try_from_secs_f64(elapsed).is_ok() {
             let tok_s = (progress.end_tokens - progress.start_tokens) as f64 / elapsed;
             if tok_s.is_finite() {
                 return Some(DecodeRate {
@@ -1204,8 +1202,7 @@ mod tests {
             assert_eq!(decode_rate(&with_stream(estimate(span))), None);
         }
 
-        // Measured progress wins over the span estimate, even when the span
-        // would give a different rate or is unusable.
+        // Measured progress wins over the span estimate.
         let progress = |start_at, start_tokens, end_at, end_tokens| StreamTiming {
             span: 7.5,
             max_gap: 0.2,
@@ -1218,25 +1215,29 @@ mod tests {
             }),
         };
         assert_eq!(
-            decode_rate(&with_stream(progress(1.0, 100, 1.5, 400))),
+            decode_rate(&with_stream(progress(1.0, 100, 1.5, 300))),
             Some(DecodeRate {
-                tok_s: 600.0,
+                tok_s: 400.0,
                 approx: false
             })
         );
         // A stream needs a positive span even when token progress exists.
-        let mut no_span = progress(1.0, 100, 1.5, 400);
+        let mut no_span = progress(1.0, 100, 1.5, 300);
         no_span.span = 0.0;
         assert_eq!(decode_rate(&with_stream(no_span)), None);
-        // Degenerate progress falls back to the span estimate.
+        // A replay may contain an earlier maximum or stale partial count.
+        // Invalid progress falls back to the span estimate.
         for bad in [
-            progress(1.0, 100, 1.0, 400),
-            progress(1.0, 100, 1.5, 100),
-            progress(1.0, 100, 1.5, 50),
-            progress(1.5, 100, 1.0, 400),
-            progress(1.0, 100, f64::NAN, 400),
-            progress(f64::NAN, 100, 1.5, 400),
-            progress(1.0, 100, f64::INFINITY, 400),
+            progress(1.0, 100, 1.5, 400),
+            progress(1.0, 100, 1.5, 200),
+            progress(1.0, 100, 1.0, 300),
+            progress(1.0, 300, 1.5, 300),
+            progress(1.0, 350, 1.5, 300),
+            progress(1.5, 100, 1.0, 300),
+            progress(-0.1, 100, 1.0, 300),
+            progress(1.0, 100, f64::NAN, 300),
+            progress(f64::NAN, 100, 1.5, 300),
+            progress(1.0, 100, f64::INFINITY, 300),
             progress(0.0, 0, 1.5, 0),
         ] {
             let mut stream = bad;
@@ -1246,7 +1247,7 @@ mod tests {
             assert_eq!(rate.tok_s, 200.0);
         }
         // Both progress and span invalid: nothing to report.
-        let mut both_bad = progress(1.0, 100, 1.0, 400);
+        let mut both_bad = progress(1.0, 100, 1.0, 300);
         both_bad.span = f64::NAN;
         assert_eq!(decode_rate(&with_stream(both_bad)), None);
 

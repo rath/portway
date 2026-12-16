@@ -5,7 +5,7 @@
 
 import { displayModel } from "./modelnames.js";
 import { statusTone } from "./eventline.js";
-import { fixedEven, human, humanCount, humanTime, humanTokRate, ratio, share } from "./format.js";
+import { decodeSpan, fixedEven, human, humanCount, humanTime, humanTokRate, ratio, share } from "./format.js";
 
 const optional = (value) => (value == null ? "not measured" : humanTime(value));
 
@@ -133,12 +133,15 @@ export const CELLS = [
       const decode = e.decode;
       if (decode == null) return null;
       const prefix = decode.approx ? "~" : "";
-      const note = decode.approx ? " · estimate, final usage only; output may have been buffered before the first body chunk" : "";
-      const span = e.stream_timing?.span;
+      const note = decode.approx ? " · estimate, final usage only · output may have been buffered before the first body chunk" : "";
+      // Older consoles used the whole span even for an unmarked rate.
+      const progress = !decode.approx && e.stream_timing?.token_progress;
+      const tokens = progress ? progress.end_tokens - progress.start_tokens : e.usage.completion;
+      const span = progress ? progress.end_at - progress.start_at : e.stream_timing?.span;
       return {
         text: `${prefix}${humanTokRate(decode.rate)}`,
         tone: decode.approx ? "dim" : null,
-        title: `${e.usage.completion} out / ${span == null ? "not measured" : humanTime(span)} (${prefix}${fixedEven(decode.rate, 1)} tok/s${note})`,
+        title: `${tokens} out / ${span == null ? "not measured" : decodeSpan(span)} (${prefix}${fixedEven(decode.rate, 1)} tok/s${note})`,
       };
     },
   },

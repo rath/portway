@@ -16,6 +16,22 @@ queue drops observations and emits periodic warnings. Shutdown flushes the queue
 The data directory is private (0700); see [configuration](configuration.md) for
 its location and retention settings.
 
+Starting the recorder upgrades an older database to schema 9. Existing rows
+retain their original measurements. A schema 8 recorder refuses to start on
+the upgraded file. To prepare for rollback, stop the old recorder and back
+up its history with SQLite before the first start of the new version.
+
+```sh
+cd /path/to/runtime &&
+  mkdir -m 700 rollback-v8 &&
+  sqlite3 -readonly db.sqlite3 ".backup 'rollback-v8/db.sqlite3'"
+```
+
+For rollback, stop the new recorder and run the old binary with the same
+configuration and `--data-dir /path/to/runtime/rollback-v8`. This starts with
+the history as of the backup. Later records stay in the schema 9 database.
+The separate directory also has its own daemon controls and console credentials.
+
 ```sh
 portway --report
 portway --report --since 7d --model model-a
@@ -299,14 +315,18 @@ prompt cache under `cached`, and the tokens written to that cache under
 `written`. A narrow terminal cuts lines from the right, so the token counts
 go first. Log lines keep the full width.
 
-The `decode` column shows output decode throughput (including reasoning). When
-the upstream reports cumulative output token counts during a stream, Portway
-measures the rate from the token progress between the first and last
-observations, and shows it without a tilde. Otherwise it estimates the rate as
-reported output tokens divided by the time from the first to the last nonempty
-decoded upstream body chunk, marked with a leading `~`; detail views include
-the span and chunk count. The span includes chunks received during the
-disconnect grace period and ends before any final wait for EOF.
+The `decode` column shows output tokens per second, including reasoning.
+Timing starts with the first cumulative output count, even if the input
+count arrives later. Portway divides the increase in tokens by the time
+until the last increase. Repeated counts leave that interval unchanged.
+The web tooltip shows the token difference and the interval used.
+
+If the count decreases, disagrees with final usage, or never advances across
+chunks, Portway shows a `~` estimate. It divides the final output count by
+the time from the first to the last nonempty decoded upstream body chunk.
+This span includes chunks received during the disconnect grace period and
+excludes the final wait for EOF. Details include the span and the chunk
+count when available. Positive intervals shorter than 1ms read as `<1ms`.
 
 A rate is only shown for a completed, successful streaming POST with at least
 two output tokens and a positive span; structural exclusions aside, no time

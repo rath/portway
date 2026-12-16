@@ -135,8 +135,31 @@ pub struct Scanner {
     last: Option<Usage>,
     /// Anthropic streams report input and output counts in separate events.
     input_counts: InputCounts,
+    /// Timing can start before the input count needed for accounting arrives.
+    output: OutputCount,
     /// The 5-minute and 1-hour writes the response headers reported.
     header_writes: [Option<u64>; 2],
+}
+
+/// Check every report, even if one decoded chunk contains several events.
+/// After a correction we can still use the final usage for accounting, but
+/// the observations no longer describe a single increasing counter.
+#[derive(Default)]
+enum OutputCount {
+    #[default]
+    Missing,
+    Tokens(u64),
+    Revised,
+}
+
+impl OutputCount {
+    fn observe(&mut self, tokens: u64) {
+        *self = match *self {
+            Self::Revised => return,
+            Self::Tokens(previous) if tokens < previous => Self::Revised,
+            _ => Self::Tokens(tokens),
+        };
+    }
 }
 
 #[derive(Default)]
@@ -288,6 +311,14 @@ impl Scanner {
             .map(|usage| usage.with_header_writes(self.header_writes))
     }
 
+    /// The running output count, while the stream remains monotonic.
+    pub(crate) fn cumulative_output(&self) -> Option<u64> {
+        match self.output {
+            OutputCount::Tokens(n) => Some(n),
+            OutputCount::Missing | OutputCount::Revised => None,
+        }
+    }
+
     /// The values of `WRITE_5M_HEADER` and `WRITE_1H_HEADER`, if the response
     /// carried them. A value that is not a count is ignored.
     pub fn header_writes(&mut self, five_minutes: Option<&str>, one_hour: Option<&str>) {
@@ -328,9 +359,11 @@ impl Scanner {
                 Step::More => {}
                 Step::Closed => {
                     let parsed = match *kind {
-                        KeyKind::Usage => read(&candidate.kept, &mut self.input_counts),
+                        KeyKind::Usage => {
+                            read(&candidate.kept, &mut self.input_counts, &mut self.output)
+                        }
                         KeyKind::UsageMetadata => {
-                            read_gemini(&candidate.kept, &mut self.input_counts)
+                            read_gemini(&candidate.kept, &mut self.input_counts, &mut self.output)
                         }
                     };
                     if let Some(usage) = parsed {
@@ -346,7 +379,7 @@ impl Scanner {
 
 /// Read the counts out of one usage object. Anything else — another field's
 /// object, an error body, content that looks like this one — is `None`.
-fn read(object: &[u8], input: &mut InputCounts) -> Option<Usage> {
+fn read(object: &[u8], input: &mut InputCounts, output: &mut OutputCount) -> Option<Usage> {
     let Value::Object(map) = serde_json::from_slice::<Value>(object).ok()? else {
         return None;
     };
@@ -371,7 +404,10 @@ fn read(object: &[u8], input: &mut InputCounts) -> Option<Usage> {
         // These are cumulative totals, not increments. Missing fields keep
         // their previous value; explicit zeroes replace it.
         input.input = count("input_tokens").or(input.input);
-        input.output = count("output_tokens").or(input.output);
+        if let Some(tokens) = count("output_tokens") {
+            output.observe(tokens);
+            input.output = Some(tokens);
+        }
         input.cache_read = count("cache_read_input_tokens").or(input.cache_read);
         input.anthropic |= map.contains_key("cache_creation_input_tokens")
             || map.contains_key("cache_read_input_tokens")
@@ -400,8 +436,9 @@ fn read(object: &[u8], input: &mut InputCounts) -> Option<Usage> {
             ..input.writes.usage()
         });
     }
-    let prompt = count("prompt_tokens")?;
     let completion = count("completion_tokens")?;
+    output.observe(completion);
+    let prompt = count("prompt_tokens")?;
     // Chat Completions supplies complete objects. Do not merge its fields
     // with an input/output schema from another candidate.
     *input = InputCounts::default();
@@ -430,19 +467,20 @@ fn read(object: &[u8], input: &mut InputCounts) -> Option<Usage> {
 /// than inside it) and bills output pricing on their sum, while
 /// `promptTokenCount` already includes `cachedContentTokenCount` and sits
 /// beside optional `toolUsePromptTokenCount`.
-fn read_gemini(object: &[u8], input: &mut InputCounts) -> Option<Usage> {
+fn read_gemini(object: &[u8], input: &mut InputCounts, output: &mut OutputCount) -> Option<Usage> {
     let Value::Object(map) = serde_json::from_slice::<Value>(object).ok()? else {
         return None;
     };
     let count = |name: &str| map.get(name).and_then(Value::as_u64);
-    let prompt =
-        count("promptTokenCount")?.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))?;
     let candidates = count("candidatesTokenCount");
     let thoughts = count("thoughtsTokenCount");
     if candidates.is_none() && thoughts.is_none() {
         return None;
     }
     let completion = candidates.unwrap_or(0).checked_add(thoughts.unwrap_or(0))?;
+    output.observe(completion);
+    let prompt =
+        count("promptTokenCount")?.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))?;
     // Gemini supplies complete cumulative objects; do not merge with
     // partial input/output counts from another candidate.
     *input = InputCounts::default();
@@ -693,13 +731,17 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"outpu
         let mut scanner = Scanner::default();
         scanner.push(br#"{"usage":{"output_tokens":2}}"#);
         assert_eq!(scanner.usage(), None);
+        assert_eq!(scanner.cumulative_output(), Some(2));
         scanner.push(br#"{"usage":{"input_tokens":10,"cache_read_input_tokens":20}}"#);
         assert_eq!(scanner.usage().unwrap().prompt, 30);
+        assert_eq!(scanner.cumulative_output(), Some(2));
         scanner.push(br#"{"usage":{"output_tokens":40}}"#);
         assert_eq!(scanner.usage().unwrap().completion, 40);
+        assert_eq!(scanner.cumulative_output(), Some(40));
         scanner.push(
             br#"{"usage":{"input_tokens":0,"cache_creation_input_tokens":5,"output_tokens":0}}"#,
         );
+        assert_eq!(scanner.cumulative_output(), None);
         assert_eq!(
             scanner.usage(),
             Some(Usage {
@@ -714,6 +756,50 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"outpu
                 cache_write_12h: None,
             })
         );
+    }
+
+    #[test]
+    fn early_output_is_timed_without_inventing_billable_usage() {
+        for (early, final_counts) in [
+            (
+                r#"{"usage":{"output_tokens":10}}"#,
+                r#"{"usage":{"input_tokens":20,"output_tokens":120}}"#,
+            ),
+            (
+                r#"{"usage":{"completion_tokens":10}}"#,
+                r#"{"usage":{"prompt_tokens":20,"completion_tokens":120}}"#,
+            ),
+            (
+                r#"{"usageMetadata":{"candidatesTokenCount":3,"thoughtsTokenCount":7}}"#,
+                r#"{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":113,"thoughtsTokenCount":7}}"#,
+            ),
+        ] {
+            let mut scanner = Scanner::default();
+            for byte in early.as_bytes().chunks(1) {
+                scanner.push(byte);
+            }
+            assert_eq!(scanner.cumulative_output(), Some(10));
+            assert_eq!(scanner.usage(), None);
+            scanner.push(final_counts.as_bytes());
+            assert_eq!(scanner.cumulative_output(), Some(120));
+            let usage = scanner.usage().unwrap();
+            assert_eq!((usage.prompt, usage.completion), (20, 120));
+        }
+    }
+
+    #[test]
+    fn a_correction_inside_one_chunk_invalidates_the_whole_interval() {
+        let mut scanner = Scanner::default();
+        scanner.push(br#"{"usage":{"input_tokens":20,"output_tokens":10}}"#);
+        scanner.push(
+            br#"{"usage":{"output_tokens":120}}
+                         {"usage":{"output_tokens":20}}
+                         {"usage":{"output_tokens":130}}"#,
+        );
+        assert_eq!(scanner.cumulative_output(), None);
+        scanner.push(br#"{"usage":{"output_tokens":140}}"#);
+        assert_eq!(scanner.cumulative_output(), None);
+        assert_eq!(scanner.usage().unwrap().completion, 140);
     }
 
     /// The Responses API's `input_tokens` already counts its cache.

@@ -323,7 +323,7 @@ impl Reader {
             .query_map([param], |row| {
                 let ts: f64 = row.get(1)?;
                 let prompt: Option<i64> = row.get(19)?;
-                let completion: Option<i64> = row.get(21)?;
+                let completion = row.get::<_, Option<i64>>(21)?.map(|n| n.max(0) as u64);
                 Ok(Stored::Request {
                     id: row.get(0)?,
                     ts,
@@ -366,14 +366,16 @@ impl Reader {
                                     Some(start_tokens),
                                     Some(end_at),
                                     Some(end_tokens),
-                                ) => Some(TokenProgress {
+                                ) if start_tokens >= 0 && end_tokens >= 0 => Some(TokenProgress {
                                     start_at,
-                                    start_tokens: start_tokens.max(0) as u64,
+                                    start_tokens: start_tokens as u64,
                                     end_at,
-                                    end_tokens: end_tokens.max(0) as u64,
+                                    end_tokens: end_tokens as u64,
                                 }),
                                 _ => None,
-                            };
+                            }
+                            // Early v9 writers kept the maximum before a correction.
+                            .filter(|p| completion.is_some_and(|n| p.is_valid_for(n)));
                             seconds(row.get(32)?).zip(seconds(row.get(33)?)).map(
                                 |(span, max_gap)| StreamTiming {
                                     span,
@@ -390,7 +392,7 @@ impl Reader {
                             (Some(prompt), Some(completion)) => Some(Usage {
                                 prompt: prompt.max(0) as u64,
                                 cached: row.get::<_, Option<i64>>(20)?.map(|n| n.max(0) as u64),
-                                completion: completion.max(0) as u64,
+                                completion,
                                 reasoning: row.get::<_, Option<i64>>(22)?.map(|n| n.max(0) as u64),
                                 cache_write: row
                                     .get::<_, Option<i64>>(27)?
@@ -862,6 +864,33 @@ mod tests {
         assert_eq!(record.stream_timing, written.stream_timing);
         assert_eq!(record.complete, written.complete);
         assert_eq!(record.usage, written.usage);
+    }
+
+    #[test]
+    fn a_stored_peak_above_final_usage_only_yields_a_span_estimate() {
+        let dir = dir("revised-progress");
+        let recorder = store::spawn(&dir, 0).unwrap();
+        let mut turn = request("23:41:02");
+        turn.usage = Some(Usage {
+            prompt: 20,
+            completion: 120,
+            ..Usage::default()
+        });
+        recorder.sender().send(record(turn)).unwrap();
+        recorder.shutdown();
+
+        let reader = Reader::open(&dir.join(store::DB_FILE)).unwrap().unwrap();
+        let (rows, _) = reader.since(0.0).unwrap();
+        let Stored::Request { record, .. } = &rows[0] else {
+            panic!("expected a request")
+        };
+        assert_eq!(record.usage.unwrap().completion, 120);
+        let timing = record.stream_timing.unwrap();
+        assert_eq!(timing.token_progress, None);
+        assert_eq!(timing.chunks, 42);
+        let rate = crate::board::decode_rate(record).unwrap();
+        assert!(rate.approx);
+        assert_eq!(rate.tok_s, 80.0);
     }
 
     /// A row that reported no tokens comes back with none: the four columns

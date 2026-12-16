@@ -43,6 +43,11 @@ export function humanTime(seconds) {
   return `${Math.floor(Math.trunc(seconds) / 60)}m${fixedEven(seconds % 60, 1)}s`;
 }
 
+/** A positive decode interval can be shorter than a display millisecond. */
+export function decodeSpan(seconds) {
+  return seconds > 0 && seconds < 0.001 ? "<1ms" : humanTime(seconds);
+}
+
 /** `logfmt::human_count`: 891, 18.2K, 182K, 1.2M. */
 export function humanCount(count) {
   if (count < 10000) return String(count);

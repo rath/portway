@@ -2546,7 +2546,11 @@ fn detail_lines(t: &Theme, record: &RequestRecord, aliases: &ModelAliases) -> Ve
                         let stream = record
                             .stream_timing
                             .expect("an approximate rate has stream timing");
-                        let span = human_time(stream.span);
+                        let span = if stream.span < 0.001 {
+                            "<1ms".to_owned()
+                        } else {
+                            human_time(stream.span)
+                        };
                         if stream.chunks > 0 {
                             format!(
                                 "~{} tok/s (estimate; {span}, {} chunks)",
@@ -3428,6 +3432,14 @@ mod tests {
         assert_eq!(
             field_text(&estimated, "decode"),
             "~594 tok/s (estimate; 1.50s)"
+        );
+        let timing = estimated.stream_timing.as_mut().unwrap();
+        timing.span = 0.0001;
+        timing.max_gap = timing.span;
+        timing.chunks = 2;
+        assert_eq!(
+            field_text(&estimated, "decode"),
+            "~8.9M tok/s (estimate; <1ms, 2 chunks)"
         );
 
         // A buffered generateContent response carries no stream timing and
