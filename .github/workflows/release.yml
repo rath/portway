@@ -152,7 +152,7 @@ jobs:
             inside && /^## \[/ { exit }
             inside && /^\[[^]]+\]: / { exit }
             inside { print }
-          ' CHANGELOG.md > notes.md
+          ' CHANGELOG.md | bash scripts/unwrap-notes.sh > notes.md
           test -s notes.md
           cat dist/*.sha256 > dist/SHA256SUMS
           ls -l dist
