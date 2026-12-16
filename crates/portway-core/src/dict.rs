@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use zstd::zstd_safe::{CCtx, CParameter, compress_bound};
+use zstd::zstd_safe::{CCtx, CParameter, Strategy, compress_bound};
 
 pub const ADVERTISED_AS: &str = "dcz";
 pub const ADVERTISE_HEADER: &str = "x-request-dictionary";
@@ -311,10 +311,48 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     at
 }
 
+/// First level at which zstd's tables (`clevels.h`, zstd 1.6) select a
+/// binary-tree strategy for some input size. From here up, every row is
+/// `lazy2` or one of the tree strategies; below, none is.
+const TREE_STRATEGY_LEVELS_FROM: i32 = 9;
+
+/// The match finder a `dcz` frame is held to, when the level alone would pick
+/// a slower one.
+///
+/// `ref_prefix` makes zstd index the whole base again on every call, and the
+/// strategy decides what that costs. The binary-tree strategies sort every
+/// position of the base into a tree, which takes several times longer than
+/// compressing the body. At the default level 11 zstd selects one whenever
+/// base and body together fit in 256 KiB: an 80 KB body then took 3.5ms
+/// against 0.3ms for `lazy2`, and on source code and prose the frames came
+/// out within 2% of each other in total. At level 19 a 580 KB body took 60ms
+/// against 2ms, for a 3 KB frame about 9% smaller.
+///
+/// The level still sets the table sizes and the search depth.
+fn prefix_strategy(level: i32) -> Option<Strategy> {
+    (level >= TREE_STRATEGY_LEVELS_FROM).then_some(Strategy::ZSTD_lazy2)
+}
+
 /// `body` as a `dcz` stream against `base`. The frame carries a checksum: a
 /// raw-content dictionary has ID 0, so the frame alone cannot tell the decoder
 /// it was handed the wrong one.
 pub fn compress(body: &[u8], base: &Base, level: i32) -> std::io::Result<Vec<u8>> {
+    let frame = frame(body, &base.body, level, prefix_strategy(level))?;
+    let mut out = Vec::with_capacity(40 + frame.len());
+    out.extend_from_slice(&DCZ_MAGIC);
+    out.extend_from_slice(&base.hash);
+    out.extend_from_slice(&frame);
+    Ok(out)
+}
+
+/// One zstd frame of `body` with `prefix` as its raw-content dictionary.
+/// `strategy` overrides the one `level` selects.
+fn frame(
+    body: &[u8],
+    prefix: &[u8],
+    level: i32,
+    strategy: Option<Strategy>,
+) -> std::io::Result<Vec<u8>> {
     // `ref_prefix` borrows the base for the context's lifetime, so this cannot
     // share the thread-local context plain zstd reuses. Creating one costs
     // well under the ~1ms the whole call takes on a 500KB body.
@@ -330,21 +368,21 @@ pub fn compress(body: &[u8], base: &Base, level: i32) -> std::io::Result<Vec<u8>
     // to the size of the body. LDM is what reaches it, and it works with a
     // prefix — unlike `loadDictionary`/`CDict`, which silently disables it.
     const MIN_WINDOW_LOG: u32 = 10;
-    let needed = base.body.len().saturating_add(body.len());
+    let needed = prefix.len().saturating_add(body.len());
     let window_log = (needed.max(1).ilog2() + 1).clamp(MIN_WINDOW_LOG, MAX_WINDOW_BYTES.ilog2());
     cctx.set_parameter(CParameter::WindowLog(window_log))
         .map_err(zstd_error)?;
     cctx.set_parameter(CParameter::EnableLongDistanceMatching(true))
         .map_err(zstd_error)?;
-    cctx.ref_prefix(&base.body).map_err(zstd_error)?;
+    if let Some(strategy) = strategy {
+        cctx.set_parameter(CParameter::Strategy(strategy))
+            .map_err(zstd_error)?;
+    }
+    cctx.ref_prefix(prefix).map_err(zstd_error)?;
 
     let mut frame = Vec::with_capacity(compress_bound(body.len()));
     cctx.compress2(&mut frame, body).map_err(zstd_error)?;
-    let mut out = Vec::with_capacity(40 + frame.len());
-    out.extend_from_slice(&DCZ_MAGIC);
-    out.extend_from_slice(&base.hash);
-    out.extend_from_slice(&frame);
-    Ok(out)
+    Ok(frame)
 }
 
 #[cfg(test)]
@@ -368,6 +406,50 @@ mod tests {
                 (seed >> 56) as u8
             })
             .collect()
+    }
+
+    /// zstd indexes the whole base again on every call. A binary-tree
+    /// strategy makes that the slowest part of the request, so the levels that
+    /// would select one search with `lazy2` instead.
+    #[test]
+    fn levels_that_select_a_tree_strategy_search_the_base_with_lazy2() {
+        // Real source text: what a strategy gains depends on what it reads.
+        const TEXT: &[u8] = include_bytes!("forwarder.rs");
+        let turn = |context: usize, added: usize| {
+            let previous = TEXT[..context].to_vec();
+            (base_of(&previous), TEXT[..context + added].to_vec())
+        };
+
+        // Level 11 selects a tree strategy for 84 KB of base and body. If
+        // zstd's tables stop doing that, these two frames are the same and
+        // `prefix_strategy` has nothing left to cap.
+        let (base, body) = turn(40_000, 4_000);
+        let tree = frame(&body, &base.body, 11, None).unwrap();
+        let lazy2 = frame(&body, &base.body, 11, Some(Strategy::ZSTD_lazy2)).unwrap();
+        assert_ne!(tree, lazy2, "level 11 no longer selects a tree strategy");
+        assert_eq!(compress(&body, &base, 11).unwrap()[40..], lazy2);
+        // The tree bought a percent or two on text like this.
+        assert!(
+            lazy2.len() * 100 <= tree.len() * 110,
+            "lazy2 took {} bytes against the tree's {}",
+            lazy2.len(),
+            tree.len()
+        );
+        let mut decoder = zstd::bulk::Decompressor::with_dictionary(&base.body).unwrap();
+        assert_eq!(decoder.decompress(&lazy2, body.len()).unwrap(), body);
+
+        // The cap starts where the tables first select a tree: level 9, for a
+        // base and body within 16 KiB. One level down, the level's own
+        // strategy stands.
+        let (base, body) = turn(6_000, 1_000);
+        let tree = frame(&body, &base.body, 9, None).unwrap();
+        let lazy2 = frame(&body, &base.body, 9, Some(Strategy::ZSTD_lazy2)).unwrap();
+        assert_ne!(tree, lazy2, "level 9 no longer selects a tree strategy");
+        assert_eq!(compress(&body, &base, 9).unwrap()[40..], lazy2);
+        assert_eq!(
+            compress(&body, &base, 8).unwrap()[40..],
+            frame(&body, &base.body, 8, None).unwrap()
+        );
     }
 
     #[test]

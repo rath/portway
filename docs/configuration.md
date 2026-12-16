@@ -494,6 +494,13 @@ min_bytes = 1024
 not force an incompatible service to accept zstd. Bodies are compressed only
 when eligible and when the encoded representation is smaller.
 
+With a dictionary, levels 9–19 search with zstd's `lazy2` match finder
+instead of the binary-tree strategies those levels otherwise select. zstd
+indexes the whole previous body again for every request, and a tree makes that
+slower than the compression itself for a frame about as small. The level
+still sets the table sizes and the search depth. Ordinary zstd compression
+uses the level's own strategy.
+
 Use `dict = "off"` to disable dictionaries while retaining ordinary compression.
 Use `coding = "off"` to disable Portway's request compression altogether.
 Already encoded bodies pass through in single-upstream mode. These settings are

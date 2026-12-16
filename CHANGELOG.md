@@ -36,6 +36,13 @@ version may contain breaking changes.
 - Measure decode throughput from upstream token progress when available and
   show dim `~` estimates over the body chunk span otherwise, replacing the
   arbitrary 0.5s, 1s, 3s and 200ms time cutoffs.
+- Compress dictionary (DCZ) requests with zstd's `lazy2` match finder at
+  levels 9–19. The tree strategies those levels select indexed the whole
+  previous body again for every request. At the default level 11, an 80 KB
+  body took 3.5 ms to compress and now takes 0.3 ms. On source code and
+  prose, frames stay within 2% of their previous size in total. At levels
+  9–12, a body that exceeds 256 KiB together with its dictionary already
+  used `lazy2` and is unchanged.
 
 ### Fixed
 
