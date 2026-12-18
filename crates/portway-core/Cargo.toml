@@ -12,25 +12,72 @@ readme = "README.md"
 keywords = ["http", "proxy", "compression", "zstd", "llm"]
 categories = ["network-programming", "compression", "web-programming"]
 
+[features]
+default = ["forwarder", "receiver"]
+receiver = [
+    "dep:flate2",
+    "dep:http-body",
+    "dep:http-body-util",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+]
+forwarder = [
+    "receiver",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:libc",
+    "dep:rustls",
+    "dep:tokio-rustls",
+    "dep:webpki-roots",
+    "tokio/rt-multi-thread",
+    "tokio/net",
+    "tokio/io-util",
+    "tokio/macros",
+]
+
 [dependencies]
 bytes = "1.12.1"
 fastcdc = "5.0.0"
-flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"], optional = true }
 http = "1.5.0"
-http-body = "1.1.0"
-http-body-util = "0.1.5"
-hyper = { version = "1.11.1", features = ["http1", "client", "server"] }
-hyper-util = { version = "0.1.20", features = ["tokio"] }
-libc = "0.2.189"
-rustls = "0.23.45"
-serde_json = "1.0.151"
+http-body = { version = "1.1.0", optional = true }
+http-body-util = { version = "0.1.5", optional = true }
+hyper = { version = "1.11.1", features = ["http1", "client", "server"], optional = true }
+hyper-util = { version = "0.1.20", features = ["tokio"], optional = true }
+libc = { version = "0.2.189", optional = true }
+rustls = { version = "0.23.45", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1.0.151", optional = true }
 sha2 = "0.11.0"
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
-tokio-rustls = "0.26.5"
-webpki-roots = "1.0.9"
+tokio = { version = "1.53.1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+tokio-rustls = { version = "0.26.5", optional = true }
+webpki-roots = { version = "1.0.9", optional = true }
 zstd = "0.14.0"
 
-serde = { version = "1", features = ["derive"] }
-
 [dev-dependencies]
-tokio = { version = "1.53.1", features = ["test-util"] }
+tokio = { version = "1.53.1", features = ["test-util", "macros", "rt-multi-thread"] }
+
+[[example]]
+name = "embedded"
+required-features = ["forwarder"]
+
+[[example]]
+name = "receiving"
+required-features = ["receiver"]
+
+[[test]]
+name = "receiver"
+required-features = ["receiver"]
+
+[[test]]
+name = "windowlog_receiver_roundtrip"
+required-features = ["receiver"]
+
+[[test]]
+name = "timeouts"
+required-features = ["forwarder"]
+
+[[test]]
+name = "transport"
+required-features = ["forwarder"]

@@ -10,9 +10,25 @@ for features in tui web tui,web; do
 done
 cargo test --locked --workspace --doc --no-default-features
 cargo test --locked --workspace --doc --all-features
+cargo test --locked -p portway-core --all-targets --no-default-features
+cargo clippy --locked -p portway-core --all-targets --no-default-features -- -D warnings
+cargo test --locked -p portway-core --doc --no-default-features
+cargo test --locked -p portway-core --all-targets --no-default-features --features receiver
+cargo clippy --locked -p portway-core --all-targets --no-default-features --features receiver -- -D warnings
+cargo test --locked -p portway-core --doc --no-default-features --features receiver
 core_tree="$(cargo tree --locked -p portway-core --edges normal --prefix none)"
 if grep -Eq '^(clap|rusqlite|ratatui|crossterm) ' <<< "$core_tree"; then
     echo 'portway-core acquired an application dependency' >&2
+    exit 1
+fi
+dict_tree="$(cargo tree --locked -p portway-core --no-default-features --edges normal --prefix none)"
+if grep -Eq '^(hyper|hyper-util|rustls|tokio-rustls|webpki-roots|aws-lc-rs|tokio|mio|socket2|flate2|serde|serde_json) ' <<< "$dict_tree"; then
+    echo 'portway-core (--no-default-features) acquired a transport or runtime dependency' >&2
+    exit 1
+fi
+receiver_tree="$(cargo tree --locked -p portway-core --no-default-features --features receiver --edges normal --prefix none)"
+if grep -Eq '^(hyper|hyper-util|rustls|tokio-rustls|webpki-roots|aws-lc-rs|mio|socket2) ' <<< "$receiver_tree"; then
+    echo 'portway-core (receiver) acquired a forwarder or TLS dependency' >&2
     exit 1
 fi
 cli_tree="$(cargo tree --locked -p portway --no-default-features --edges normal --prefix none)"

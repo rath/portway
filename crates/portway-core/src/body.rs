@@ -3,243 +3,252 @@
 
 use std::io;
 use std::io::Write as _;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::HeaderMap;
-use http_body::{Body, Frame, SizeHint};
-use hyper::body::Incoming;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use http_body::Body;
 
-use crate::ack;
-use crate::clock::PhaseClock;
-use crate::telemetry::Telemetry;
+#[cfg(feature = "forwarder")]
+mod timed {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
 
-/// The whole request body as one frame, with the upload timestamped.
-///
-/// `size_hint` is exact so hyper frames the request with `Content-Length`
-/// rather than `Transfer-Encoding: chunked`; the handler also sets the header
-/// explicitly, which hyper honors over the body's own hint.
-pub struct TimedBody {
-    data: Option<Bytes>,
-    meter: Option<Arc<crate::origin::UploadMeter>>,
-    clock: Arc<PhaseClock>,
-}
+    use bytes::Bytes;
+    use http_body::{Body, Frame, SizeHint};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-impl TimedBody {
-    pub fn new(data: Bytes, clock: Arc<PhaseClock>) -> Self {
-        let data = if data.is_empty() { None } else { Some(data) };
-        TimedBody {
-            data,
-            clock,
-            meter: None,
-        }
+    use crate::ack;
+    use crate::clock::PhaseClock;
+    use crate::telemetry::Telemetry;
+
+    /// The whole request body as one frame, with the upload timestamped.
+    ///
+    /// `size_hint` is exact so hyper frames the request with `Content-Length`
+    /// rather than `Transfer-Encoding: chunked`; the handler also sets the header
+    /// explicitly, which hyper honors over the body's own hint.
+    pub struct TimedBody {
+        data: Option<Bytes>,
+        meter: Option<Arc<crate::origin::UploadMeter>>,
+        clock: Arc<PhaseClock>,
     }
 
-    pub(crate) fn metered(mut self, meter: Option<Arc<crate::origin::UploadMeter>>) -> Self {
-        self.meter = meter;
-        self
-    }
-
-    pub fn empty(clock: Arc<PhaseClock>) -> Self {
-        TimedBody {
-            data: None,
-            clock,
-            meter: None,
-        }
-    }
-}
-
-impl Body for TimedBody {
-    type Data = Bytes;
-    type Error = io::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-        match self.data.take() {
-            Some(data) => {
-                if let Some(meter) = &self.meter {
-                    meter.add(data.len());
-                }
-                self.clock.mark_upload_started();
-                // The only frame there will ever be: from here the next write
-                // that completes on this connection ends the upload.
-                self.clock.mark_body_handed();
-                Poll::Ready(Some(Ok(Frame::data(data))))
+    impl TimedBody {
+        pub fn new(data: Bytes, clock: Arc<PhaseClock>) -> Self {
+            let data = if data.is_empty() { None } else { Some(data) };
+            TimedBody {
+                data,
+                clock,
+                meter: None,
             }
-            None => Poll::Ready(None),
+        }
+
+        pub(crate) fn metered(mut self, meter: Option<Arc<crate::origin::UploadMeter>>) -> Self {
+            self.meter = meter;
+            self
+        }
+
+        pub fn empty(clock: Arc<PhaseClock>) -> Self {
+            TimedBody {
+                data: None,
+                clock,
+                meter: None,
+            }
         }
     }
 
-    fn is_end_stream(&self) -> bool {
-        self.data.is_none()
-    }
+    impl Body for TimedBody {
+        type Data = Bytes;
+        type Error = io::Error;
 
-    fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.data.as_ref().map_or(0, |d| d.len() as u64))
-    }
-}
-
-#[derive(Default)]
-struct SlotState {
-    clock: Option<Arc<PhaseClock>>,
-    watcher: Option<tokio::task::AbortHandle>,
-}
-
-/// Which request is currently using a pooled connection.
-///
-/// HTTP/1.1 is strictly serial, so a connection has at most one clock at a
-/// time. `armed` keeps the common path (every write after the body is out)
-/// off the mutex.
-#[derive(Default)]
-pub struct ClockSlot {
-    armed: AtomicBool,
-    state: Mutex<SlotState>,
-    /// Outlives each request's clock: what one upload learns about the path
-    /// spares the next one its polling.
-    ack_floor: Arc<ack::AckFloor>,
-}
-
-impl ClockSlot {
-    pub(crate) fn ack_floor(&self) -> &ack::AckFloor {
-        &self.ack_floor
-    }
-
-    pub fn set(&self, clock: Arc<PhaseClock>) {
-        let mut state = self.state.lock().unwrap();
-        if let Some(watcher) = state.watcher.take() {
-            watcher.abort();
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            match self.data.take() {
+                Some(data) => {
+                    if let Some(meter) = &self.meter {
+                        meter.add(data.len());
+                    }
+                    self.clock.mark_upload_started();
+                    // The only frame there will ever be: from here the next write
+                    // that completes on this connection ends the upload.
+                    self.clock.mark_body_handed();
+                    Poll::Ready(Some(Ok(Frame::data(data))))
+                }
+                None => Poll::Ready(None),
+            }
         }
-        state.clock = Some(clock);
-        self.armed.store(true, Ordering::Release);
-    }
 
-    pub fn clear(&self) {
-        self.armed.store(false, Ordering::Release);
-        let mut state = self.state.lock().unwrap();
-        state.clock = None;
-        if let Some(watcher) = state.watcher.take() {
-            watcher.abort();
+        fn is_end_stream(&self) -> bool {
+            self.data.is_none()
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(self.data.as_ref().map_or(0, |d| d.len() as u64))
         }
     }
 
-    /// Called once the connection's buffered writes are flushed: if the body's
-    /// last frame was already handed to hyper, the upload has left userspace.
-    fn on_flush_complete(&self) {
-        if !self.armed.load(Ordering::Acquire) {
-            return;
+    #[derive(Default)]
+    struct SlotState {
+        clock: Option<Arc<PhaseClock>>,
+        watcher: Option<tokio::task::AbortHandle>,
+    }
+
+    /// Which request is currently using a pooled connection.
+    ///
+    /// HTTP/1.1 is strictly serial, so a connection has at most one clock at a
+    /// time. `armed` keeps the common path (every write after the body is out)
+    /// off the mutex.
+    #[derive(Default)]
+    pub struct ClockSlot {
+        armed: AtomicBool,
+        state: Mutex<SlotState>,
+        /// Outlives each request's clock: what one upload learns about the path
+        /// spares the next one its polling.
+        ack_floor: Arc<ack::AckFloor>,
+    }
+
+    impl ClockSlot {
+        pub(crate) fn ack_floor(&self) -> &ack::AckFloor {
+            &self.ack_floor
         }
-        let mut state = self.state.lock().unwrap();
-        let Some(clock) = state.clock.as_ref() else {
-            return;
-        };
-        if !clock.body_handed() {
-            return;
-        }
-        if clock.mark_upload_finished() {
-            let clock = Arc::clone(clock);
-            self.armed.store(false, Ordering::Release);
+
+        pub fn set(&self, clock: Arc<PhaseClock>) {
+            let mut state = self.state.lock().unwrap();
             if let Some(watcher) = state.watcher.take() {
                 watcher.abort();
             }
-            state.watcher = ack::spawn_watch_abortable(clock, Some(Arc::clone(&self.ack_floor)));
+            state.clock = Some(clock);
+            self.armed.store(true, Ordering::Release);
+        }
+
+        pub fn clear(&self) {
+            self.armed.store(false, Ordering::Release);
+            let mut state = self.state.lock().unwrap();
+            state.clock = None;
+            if let Some(watcher) = state.watcher.take() {
+                watcher.abort();
+            }
+        }
+
+        /// Called once the connection's buffered writes are flushed: if the body's
+        /// last frame was already handed to hyper, the upload has left userspace.
+        fn on_flush_complete(&self) {
+            if !self.armed.load(Ordering::Acquire) {
+                return;
+            }
+            let mut state = self.state.lock().unwrap();
+            let Some(clock) = state.clock.as_ref() else {
+                return;
+            };
+            if !clock.body_handed() {
+                return;
+            }
+            if clock.mark_upload_finished() {
+                let clock = Arc::clone(clock);
+                self.armed.store(false, Ordering::Release);
+                if let Some(watcher) = state.watcher.take() {
+                    watcher.abort();
+                }
+                state.watcher =
+                    ack::spawn_watch_abortable(clock, Some(Arc::clone(&self.ack_floor)));
+            }
+        }
+    }
+
+    impl Drop for ClockSlot {
+        fn drop(&mut self) {
+            if let Ok(mut state) = self.state.lock()
+                && let Some(watcher) = state.watcher.take()
+            {
+                watcher.abort();
+            }
+        }
+    }
+
+    /// Delegating stream wrapper that stamps the end of the request body write,
+    /// and counts the bytes crossing it for the live throughput counters.
+    ///
+    /// hyper writes the body from the connection driver task, so the body itself
+    /// cannot observe when its bytes actually reached the socket; this can.
+    pub struct TimedIo<S> {
+        inner: S,
+        slot: Arc<ClockSlot>,
+        telemetry: Arc<Telemetry>,
+    }
+
+    impl<S> TimedIo<S> {
+        pub fn new(inner: S, slot: Arc<ClockSlot>, telemetry: Arc<Telemetry>) -> Self {
+            TimedIo {
+                inner,
+                slot,
+                telemetry,
+            }
+        }
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for TimedIo<S> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let before = buf.filled().len();
+            let done = Pin::new(&mut self.inner).poll_read(cx, buf);
+            if let Poll::Ready(Ok(())) = &done {
+                self.telemetry.add_socket_down(buf.filled().len() - before);
+            }
+            done
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for TimedIo<S> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let done = Pin::new(&mut self.inner).poll_write(cx, buf);
+            if let Poll::Ready(Ok(written)) = &done {
+                self.telemetry.add_socket_up(*written);
+            }
+            done
+        }
+
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bufs: &[io::IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            let done = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+            if let Poll::Ready(Ok(written)) = &done {
+                self.telemetry.add_socket_up(*written);
+            }
+            done
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            self.inner.is_write_vectored()
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let done = Pin::new(&mut self.inner).poll_flush(cx);
+            if let Poll::Ready(Ok(())) = &done {
+                self.slot.on_flush_complete();
+            }
+            done
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.inner).poll_shutdown(cx)
         }
     }
 }
 
-impl Drop for ClockSlot {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.state.lock()
-            && let Some(watcher) = state.watcher.take()
-        {
-            watcher.abort();
-        }
-    }
-}
-
-/// Delegating stream wrapper that stamps the end of the request body write,
-/// and counts the bytes crossing it for the live throughput counters.
-///
-/// hyper writes the body from the connection driver task, so the body itself
-/// cannot observe when its bytes actually reached the socket; this can.
-pub struct TimedIo<S> {
-    inner: S,
-    slot: Arc<ClockSlot>,
-    telemetry: Arc<Telemetry>,
-}
-
-impl<S> TimedIo<S> {
-    pub fn new(inner: S, slot: Arc<ClockSlot>, telemetry: Arc<Telemetry>) -> Self {
-        TimedIo {
-            inner,
-            slot,
-            telemetry,
-        }
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for TimedIo<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let done = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = &done {
-            self.telemetry.add_socket_down(buf.filled().len() - before);
-        }
-        done
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for TimedIo<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let done = Pin::new(&mut self.inner).poll_write(cx, buf);
-        if let Poll::Ready(Ok(written)) = &done {
-            self.telemetry.add_socket_up(*written);
-        }
-        done
-    }
-
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        let done = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
-        if let Poll::Ready(Ok(written)) = &done {
-            self.telemetry.add_socket_up(*written);
-        }
-        done
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.inner.is_write_vectored()
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let done = Pin::new(&mut self.inner).poll_flush(cx);
-        if let Poll::Ready(Ok(())) = &done {
-            self.slot.on_flush_complete();
-        }
-        done
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
+#[cfg(feature = "forwarder")]
+pub use timed::{ClockSlot, TimedBody, TimedIo};
 
 /// Reusable output window. Sized so an SSE chunk almost always decodes in one
 /// pass, and initialized once so no per-chunk zeroing happens.
@@ -533,7 +542,11 @@ fn parse_qvalue(raw: &str) -> Option<u16> {
 }
 
 /// Read a whole response body, decoding whatever coding it arrived in.
-pub async fn collect(headers: &HeaderMap, body: Incoming) -> Result<Bytes, hyper::Error> {
+#[cfg(feature = "forwarder")]
+pub async fn collect(
+    headers: &http::HeaderMap,
+    body: hyper::body::Incoming,
+) -> Result<Bytes, hyper::Error> {
     use http_body_util::BodyExt;
     let raw = body.collect().await?.to_bytes();
     let mut encodings = headers.get_all(http::header::CONTENT_ENCODING).iter();
@@ -701,9 +714,16 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "forwarder")]
     #[tokio::test]
     async fn timed_io_only_marks_upload_finished_on_flush() {
-        use tokio::io::AsyncWriteExt;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+        use crate::clock::PhaseClock;
+        use crate::telemetry::Telemetry;
 
         struct ChunkedSink {
             written: Vec<u8>,
@@ -830,6 +850,9 @@ where
 #[cfg(test)]
 mod read_tests {
     use super::*;
+    use http_body::Frame;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
     use std::time::Duration;
 
     #[tokio::test]

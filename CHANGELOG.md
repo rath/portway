@@ -7,8 +7,18 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `portway_core::relay::OutBody` is now `#[non_exhaustive]` so feature
+  unification between `receiver`-only and `forwarder` builds cannot break
+  downstream matches.
+
 ### Added
 
+- Split `portway-core` into Cargo features (`default = ["forwarder", "receiver"]`).
+  `default-features = false` exposes `portway_core::dict` without `tokio`,
+  `hyper`, `rustls`, `flate2`, or `serde`; `features = ["receiver"]` adds
+  inbound decoding without `hyper`, `rustls`, or `aws-lc-rs`.
 - Add `dict::DCZ_HEADER_BYTES`, `dict::parse_hex`, `dict::parse_header`,
   `dict::compress_with_hash`, `dict::decompress`, `dict::decompress_zstd`,
   `dict::DecompressError`, and `dict::common_prefix_len`.

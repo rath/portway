@@ -49,9 +49,13 @@ bash scripts/check.sh
 3. Tests and `clippy -D warnings` with the `tui`, `web`, and `tui,web`
    features.
 4. Documentation tests.
-5. Three dependency boundary checks. `portway-core` must never depend on
-   `clap`, `rusqlite`, `ratatui`, or `crossterm`, and neither the default CLI
-   build nor the `web` build may depend on `ratatui` or `crossterm`.
+5. Five dependency boundary checks. `portway-core` must never depend on
+   `clap`, `rusqlite`, `ratatui`, or `crossterm`; `portway-core` with
+   `--no-default-features` must stay free of `hyper`, `rustls`, `aws-lc-rs`,
+   `tokio`, `flate2`, and `serde`; `portway-core` with only `receiver` must
+   stay free of `hyper`, `rustls`, `aws-lc-rs`, `mio`, and `socket2`; and
+   neither the default CLI build nor the `web` build may depend on `ratatui`
+   or `crossterm`.
 6. The web console's JavaScript tests, `node --test` in `crates/portway/webui`.
    They assert the formatters against `test/fixtures/format.json`, which the
    Rust tests assert too, and every theme's contrast.

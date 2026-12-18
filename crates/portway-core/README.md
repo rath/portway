@@ -23,8 +23,52 @@ To run the proxy rather than embed it, install the
 cargo add portway-core
 ```
 
+The default features (`forwarder`, `receiver`) include both sides of the
+protocol. To embed only the `dcz` codec and dictionary ring without `tokio`,
+`hyper`, or `rustls`, disable default features; add `receiver` for inbound
+request decoding without the HTTP client or TLS stack:
+
+```toml
+# DCZ framing, parsing, and ScopedRing/Ring only
+portway-core = { version = "0.8", default-features = false }
+
+# Inbound decoding without hyper or rustls
+portway-core = { version = "0.8", default-features = false, features = ["receiver"] }
+```
+
 The examples below also use `bytes`, `http`, `http-body-util` and a Tokio
 runtime of your own. Rust 1.97 or later, on macOS or Linux.
+
+## Dictionary codec and ring
+
+Applications with their own HTTP transport can use `portway_core::dict` directly
+with `default-features = false`:
+
+```rust
+use bytes::Bytes;
+use portway_core::dict::{self, MatchStrategy, RingConfig, ScopedRing};
+use std::time::Duration;
+
+let ring = ScopedRing::<(&str, u64)>::new(RingConfig {
+    max_entries: None,
+    max_entries_per_scope: Some(32),
+    max_bytes: 64 << 20,
+    min_base_bytes: 16,
+    ttl: Some(Duration::from_secs(600)),
+    matching: MatchStrategy::Prefix,
+    ..RingConfig::default()
+})?;
+let first = Bytes::from_static(b"{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+let hash = dict::sha256(&first);
+ring.confirm(hash, first.clone(), ("upstream-a", 1));
+
+let next = b"{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},{\"role\":\"user\",\"content\":\"next\"}]}";
+let best = &ring.ranked(next, &("upstream-a", 1))[0];
+let wire = dict::compress(next, &best.base, 3)?;
+let restored = dict::decompress(&wire, &first, next.len(), dict::MAX_WINDOW_BYTES)?;
+assert_eq!(restored, next);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ## Forward
 

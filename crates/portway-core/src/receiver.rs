@@ -567,6 +567,7 @@ fn exact(mut out: Vec<u8>) -> Bytes {
 }
 
 /// Capability documents are small; decoding them has the same bounded codec rules.
+#[cfg(feature = "forwarder")]
 pub(crate) fn decode_probe(raw: &[u8], encoding: &str) -> Result<Bytes, DecodeError> {
     let config = ReceiverConfig {
         max_body_bytes: 1 << 20,

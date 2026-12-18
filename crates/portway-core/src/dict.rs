@@ -37,7 +37,9 @@ pub const MAX_WINDOW_BYTES: usize = 128 << 20;
 
 /// A first sighting of a multi-megabyte upload should not evict a useful base.
 const LARGE_BODY_BYTES: usize = 2 << 20;
+#[cfg(any(feature = "forwarder", test))]
 const RECENT_FINGERPRINTS: usize = 32;
+#[cfg(any(feature = "forwarder", test))]
 const FINGERPRINT_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// Require at least a third of the new body's bytes to match one previous body.
@@ -223,6 +225,7 @@ impl Fingerprint {
 }
 
 /// Carry the precomputed fingerprint through the receiver acknowledgement.
+#[cfg(any(feature = "forwarder", test))]
 pub(crate) struct StoreRequest {
     pub hash: Hash,
     fingerprint: Option<Arc<Fingerprint>>,
@@ -235,6 +238,7 @@ struct Confirmed<S> {
     confirmed_at: Instant,
 }
 
+#[cfg(any(feature = "forwarder", test))]
 struct Observation<S> {
     scope: S,
     fingerprint: Arc<Fingerprint>,
@@ -246,6 +250,7 @@ struct History<S> {
     bytes: usize,
     // First sightings retain block hashes only. A second similar request can
     // ask for storage, even while the first is still in flight.
+    #[cfg(any(feature = "forwarder", test))]
     recent: VecDeque<Observation<S>>,
 }
 
@@ -254,6 +259,7 @@ impl<S> Default for History<S> {
         Self {
             confirmed: VecDeque::new(),
             bytes: 0,
+            #[cfg(any(feature = "forwarder", test))]
             recent: VecDeque::new(),
         }
     }
@@ -272,6 +278,7 @@ impl<S> History<S> {
                 removed += 1;
             }
         }
+        #[cfg(any(feature = "forwarder", test))]
         self.recent
             .retain(|entry| now.saturating_duration_since(entry.at) < FINGERPRINT_TTL);
         removed
@@ -353,6 +360,7 @@ impl<S> ScopedRing<S> {
     pub fn forget_scopes_where(&self, mut predicate: impl FnMut(&S) -> bool) {
         let mut history = self.lock();
         history.remove_confirmed(|entry| predicate(&entry.scope));
+        #[cfg(any(feature = "forwarder", test))]
         history.recent.retain(|entry| !predicate(&entry.scope));
     }
 
@@ -593,6 +601,7 @@ impl<S: Clone + Eq> ScopedRing<S> {
         self.forget_scopes_where(|existing| existing == scope);
     }
 
+    #[cfg(any(feature = "forwarder", test))]
     pub(crate) fn prepare(&self, body: &[u8], scope: &S) -> (Option<Base>, Option<StoreRequest>) {
         let now = Instant::now();
         if body.len() > self.config.max_window_bytes {
@@ -636,6 +645,7 @@ impl<S: Clone + Eq> ScopedRing<S> {
         )
     }
 
+    #[cfg(any(feature = "forwarder", test))]
     fn observe(&self, scope: &S, current: &Arc<Fingerprint>) -> bool {
         let previous: Vec<_> = {
             let mut history = self.lock();
@@ -665,6 +675,7 @@ impl<S: Clone + Eq> ScopedRing<S> {
             .any(|candidate| current.reuse_score(candidate).is_some())
     }
 
+    #[cfg(any(feature = "forwarder", test))]
     pub(crate) fn confirm_store(&self, store: StoreRequest, body: Bytes, scope: S) {
         self.insert_confirmed(store.hash, body, store.fingerprint, scope, None);
     }
@@ -704,6 +715,7 @@ impl Ring {
         self.0.ranked(body, scope)
     }
 
+    #[cfg(any(feature = "forwarder", test))]
     pub(crate) fn prepare(
         &self,
         body: &[u8],
@@ -730,6 +742,7 @@ impl Ring {
         self.0.confirm_replacing(hash, body, scope, superseded);
     }
 
+    #[cfg(any(feature = "forwarder", test))]
     pub(crate) fn confirm_store(&self, store: StoreRequest, body: Bytes, scope: DictionaryScope) {
         self.0.confirm_store(store, body, scope);
     }
