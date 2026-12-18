@@ -30,10 +30,10 @@ request decoding without the HTTP client or TLS stack:
 
 ```toml
 # DCZ framing, parsing, and ScopedRing/Ring only
-portway-core = { version = "0.8", default-features = false }
+portway-core = { version = "0.9", default-features = false }
 
 # Inbound decoding without hyper or rustls
-portway-core = { version = "0.8", default-features = false, features = ["receiver"] }
+portway-core = { version = "0.9", default-features = false, features = ["receiver"] }
 ```
 
 The examples below also use `bytes`, `http`, `http-body-util` and a Tokio
