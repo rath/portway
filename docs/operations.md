@@ -16,20 +16,20 @@ queue drops observations and emits periodic warnings. Shutdown flushes the queue
 The data directory is private (0700); see [configuration](configuration.md) for
 its location and retention settings.
 
-Starting the recorder upgrades an older database to schema 9. Existing rows
-retain their original measurements. A schema 8 recorder refuses to start on
+Starting the recorder upgrades an older database to schema 10. Existing rows
+retain their original measurements. A schema 9 recorder refuses to start on
 the upgraded file. To prepare for rollback, stop the old recorder and back
 up its history with SQLite before the first start of the new version.
 
 ```sh
 cd /path/to/runtime &&
-  mkdir -m 700 rollback-v8 &&
-  sqlite3 -readonly db.sqlite3 ".backup 'rollback-v8/db.sqlite3'"
+  mkdir -m 700 rollback-v9 &&
+  sqlite3 -readonly db.sqlite3 ".backup 'rollback-v9/db.sqlite3'"
 ```
 
 For rollback, stop the new recorder and run the old binary with the same
-configuration and `--data-dir /path/to/runtime/rollback-v8`. This starts with
-the history as of the backup. Later records stay in the schema 9 database.
+configuration and `--data-dir /path/to/runtime/rollback-v9`. This starts with
+the history as of the backup. Later records stay in the schema 10 database.
 The separate directory also has its own daemon controls and console credentials.
 
 ```sh
@@ -49,6 +49,43 @@ In that view, no reported usage, missing cache detail, and an unpriced model are
 distinct: unknown values do not become zero. Cost estimates use optional configured
 rates, with reasoning tokens included in output tokens rather than charged twice.
 Changing those configured rates also changes estimates for historical records.
+
+### Receiver TCP uploads
+
+Run `portway --report --since 24h` on the Linux receiver. Pass the receiver's
+`--data-dir` if customized. The **TCP uploads by upstream** table groups
+measured uploads by configured route, even when routes share a connection.
+The same time window and `--model` filter apply to this table.
+
+| Report column | Meaning |
+| --- | --- |
+| `uploads` | Nonempty uploads with TCP measurements |
+| `retrans seg`, `retrans B` | TCP segments and payload bytes retransmitted toward the provider |
+| `rwnd ms` | Time the peer's advertised receive window limited sending |
+| `busy ms` | Time the TCP sender was busy, including time limited by the receive window |
+| `rwnd/busy` | Total window-limited time divided by total busy time, or `-` when busy time is zero |
+
+If uploads are slow, compare requests of similar size. A high `rwnd/busy`
+with few retransmissions points to the peer accepting data slowly. The peer
+may be a proxy at the provider's edge. Retransmissions alone cannot establish
+where packets were lost or whether reordering triggered a resend.
+
+For each upload the receiver samples Linux `TCP_INFO` when handing the body
+to HTTP and again at the first of TCP acknowledgement, response headers or
+connection teardown. An upload that times out can therefore have counters
+even when it has no final upload duration. The change in counters belongs
+to the final attempt, like the upload timing. After a
+retry, `wire_len` can include earlier attempts. TCP payload counts can
+include HTTP and TLS framing.
+
+The request log and the web event's `tcp_stats` object expose
+`retrans_segments`, `retrans_bytes`, `rwnd_limited_us` and `busy_us`. SQLite
+stores these as integer columns with a `tcp_` prefix. The report API returns
+route totals in `tcp_by_upstream`. Durations ending in `_us` are microseconds.
+The byte total is unavailable if any contributing sample lacks that counter.
+Older rows, bodyless requests, unsupported kernels and uploads without both
+samples have NULL counters and are excluded. A measured zero is retained.
+The CLI enables these observations only in `receive` mode.
 
 ## Daemon lifecycle
 

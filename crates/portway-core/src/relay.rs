@@ -410,6 +410,7 @@ mod stream {
                 wire_len: self.wire_len,
                 coding: self.coding,
                 upload: self.clock.upload_wall(),
+                tcp_stats: self.clock.tcp_stats(),
                 ttfb: self.ttfb,
                 received: self.received,
                 received_wire: self.received_wire,

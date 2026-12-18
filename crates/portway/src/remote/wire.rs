@@ -237,6 +237,8 @@ struct RecordData {
     #[serde(deserialize_with = "coding")]
     coding: Coding,
     upload: Option<f64>,
+    #[serde(default)]
+    tcp_stats: Option<crate::telemetry::TcpStats>,
     ttfb: f64,
     received: u64,
     received_wire: u64,

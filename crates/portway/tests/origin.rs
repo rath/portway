@@ -139,6 +139,125 @@ fn encodings(origin: &Origin) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn tcp_counters_follow_the_final_receiver_attempt_and_skip_empty_requests() {
+    let origin = origin(vec![Reply {
+        status: 415,
+        accept: None,
+    }])
+    .await;
+    let mut cfg = config(&origin.url, true);
+    let (telemetry, events) = portway_core::Telemetry::channel(16);
+    cfg.compression.telemetry = telemetry;
+    assert!(!cfg.router(Mode::Forward).unwrap().config().record_tcp_stats);
+    let (client, router, task) = receiver(&cfg).await;
+    assert!(router.config().record_tcp_stats);
+    assert_eq!(client.post("/v1/messages", payload()).await.status, 200);
+    assert_eq!(client.get("/models").await.status, 200);
+    assert_eq!(encodings(&origin), ["gzip", "identity", "identity"]);
+    let requests: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            portway_core::Event::Request(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].coding, portway_core::forwarder::Coding::None);
+    assert_eq!(
+        requests[0].tcp_stats.is_some(),
+        cfg!(all(
+            target_os = "linux",
+            any(target_env = "gnu", target_env = "musl")
+        ))
+    );
+    assert!(requests[1].tcp_stats.is_none());
+    task.abort();
+}
+
+#[cfg(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")))]
+#[tokio::test]
+async fn pooled_routes_measure_receive_window_stalls_on_success_and_timeout() {
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use std::time::Duration;
+    use tokio::net::TcpSocket;
+
+    // Limit the advertised receive window before the handshake. The first
+    // body fills it while the origin waits. The next body fits in one packet.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(16 * 1024).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let origin = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let handler = service_fn(|req: http::Request<hyper::body::Incoming>| async move {
+            match req.uri().path() {
+                "/large" => tokio::time::sleep(Duration::from_millis(150)).await,
+                "/timeout" => std::future::pending::<()>().await,
+                _ => {}
+            }
+            req.into_body().collect().await.unwrap();
+            Ok::<_, std::convert::Infallible>(Response::new(OutBody::fixed(Bytes::from_static(
+                b"ok",
+            ))))
+        });
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(socket), handler)
+            .await
+            .unwrap();
+    });
+    let mut cfg = Config::default();
+    cfg.upstreams.insert("first".into(), url.clone());
+    cfg.upstreams.insert("second".into(), url);
+    cfg.timeouts
+        .routes
+        .entry("second".into())
+        .or_default()
+        .response_headers_seconds = Some(1);
+    let (telemetry, events) = portway_core::Telemetry::channel(8);
+    cfg.compression.telemetry = telemetry;
+    let (client, _, task) = receiver(&cfg).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        assert_eq!(
+            client.post("/first/large", vec![0; 4 << 20]).await.status,
+            200
+        );
+        assert_eq!(client.post("/second/small", "{}").await.status, 200);
+        // A stalled upload may never flush, so the ACK watcher cannot
+        // be relied on to take the last sample.
+        assert_eq!(
+            client
+                .post("/second/timeout", vec![0; 4 << 20])
+                .await
+                .status,
+            504
+        );
+    })
+    .await
+    .unwrap();
+    let mut requests = events.try_iter().filter_map(|event| match event {
+        portway_core::Event::Request(r) => Some(r),
+        _ => None,
+    });
+    let first = requests.next().unwrap();
+    let second = requests.next().unwrap();
+    assert_eq!(first.upstream, "first");
+    assert_eq!(second.upstream, "second");
+    assert!(second.reused());
+    let stalled = first.tcp_stats.unwrap();
+    assert!(stalled.rwnd_limited_us > 0, "{stalled:?}");
+    assert!(stalled.busy_us >= stalled.rwnd_limited_us);
+    assert_eq!(second.tcp_stats.unwrap().rwnd_limited_us, 0);
+    let timeout = requests.next().unwrap();
+    assert_eq!(timeout.status, 504);
+    assert!(!timeout.complete);
+    assert!(timeout.tcp_stats.unwrap().rwnd_limited_us > 0);
+    task.abort();
+    origin.abort();
+}
+
+#[tokio::test]
 async fn decoded_sender_body_is_recompressed_for_origin_and_responses_survive() {
     let origin = origin(vec![]).await;
     let (client, router, task) = receiver(&config(&origin.url, true)).await;

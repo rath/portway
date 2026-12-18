@@ -28,7 +28,7 @@ use rusqlite::types::Value;
 use crate::forwarder::Coding;
 use crate::logfmt::{self, Level};
 use crate::store;
-use crate::telemetry::{Event, RequestRecord, StreamTiming, TokenProgress};
+use crate::telemetry::{Event, RequestRecord, StreamTiming, TcpStats, TokenProgress};
 use crate::usage::Usage;
 
 /// How much history the dashboard loads, and how wide its window then is: one
@@ -43,8 +43,8 @@ const PROBE: Duration = Duration::from_millis(500);
 
 /// The recorded rows, most of them as the recorder wrote them. Token counts
 /// only came at schema v2, the named tier at v5, the longest gap at v6, chunk
-/// timing at v8 and chunk counts/token progress at v9, so the older layouts
-/// read them back as NULL (or zero chunks).
+/// timing at v8, chunk counts/token progress at v9 and TCP counters at v10.
+/// Older layouts read them back as NULL (or zero chunks).
 const REQUEST_COLUMNS: &str = "id, ts_unix, model, method, path, status,
     dns_ms, tcp_ms, tls_ms, body_len, wire_len, coding, upload_ms, ttfb_ms,
     received, received_wire, upstream_encoding, download_ms, complete,
@@ -313,7 +313,16 @@ impl Reader {
         } else {
             "NULL, NULL, NULL, NULL, NULL, NULL, NULL"
         };
-        let sql = read("requests", &format!("{columns}, {writes}, {stream}"), key);
+        let tcp = if version >= 10 {
+            "tcp_retrans_segments, tcp_retrans_bytes, tcp_rwnd_limited_us, tcp_busy_us"
+        } else {
+            "NULL, NULL, NULL, NULL"
+        };
+        let sql = read(
+            "requests",
+            &format!("{columns}, {writes}, {stream}, {tcp}"),
+            key,
+        );
         let param = match key {
             Key::Since(cutoff) => Value::Real(cutoff),
             Key::After(id) => Value::Integer(id),
@@ -343,6 +352,7 @@ impl Reader {
                         wire_len: row.get::<_, i64>(10)?.max(0) as u64,
                         coding: Coding::from_stored(&row.get::<_, String>(11)?),
                         upload: seconds(row.get(12)?),
+                        tcp_stats: tcp_stats(row)?,
                         ttfb: row.get::<_, f64>(13)? / 1000.0,
                         received: row.get::<_, i64>(14)?.max(0) as u64,
                         received_wire: row.get::<_, i64>(15)?.max(0) as u64,
@@ -504,6 +514,23 @@ impl Reader {
         };
         Ok((high("requests")?, high("logs")?))
     }
+}
+
+fn tcp_stats(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TcpStats>> {
+    let counter = |index: usize| {
+        row.get::<_, Option<i64>>(index)
+            .map(|raw| raw.and_then(|value| u64::try_from(value).ok()))
+    };
+    let retrans_segments = counter(39)?.and_then(|value| u32::try_from(value).ok());
+    Ok(match (retrans_segments, counter(41)?, counter(42)?) {
+        (Some(retrans_segments), Some(rwnd_limited_us), Some(busy_us)) => Some(TcpStats {
+            retrans_segments,
+            retrans_bytes: counter(40)?,
+            rwnd_limited_us,
+            busy_us,
+        }),
+        _ => None,
+    })
 }
 
 fn seconds(ms: Option<f64>) -> Option<f64> {
@@ -787,6 +814,12 @@ mod tests {
             wire_len: 210_000,
             coding: Coding::Zstd,
             upload: Some(0.012),
+            tcp_stats: Some(TcpStats {
+                retrans_segments: 3,
+                retrans_bytes: Some(3_815),
+                rwnd_limited_us: 807,
+                busy_us: 10_132,
+            }),
             ttfb: 17.44,
             received: 521,
             received_wire: 98,
@@ -855,6 +888,7 @@ mod tests {
         assert_eq!(record.wire_len, written.wire_len);
         assert_eq!(record.coding, written.coding);
         assert_eq!(record.upload, written.upload);
+        assert_eq!(record.tcp_stats, written.tcp_stats);
         assert_eq!(record.ttfb, written.ttfb);
         assert_eq!(record.received, written.received);
         assert_eq!(record.received_wire, written.received_wire);
@@ -902,6 +936,7 @@ mod tests {
         let mut quiet = request("23:41:02");
         quiet.usage = None;
         quiet.stream_timing = None;
+        quiet.tcp_stats = None;
         recorder.sender().send(record(quiet)).unwrap();
         recorder.shutdown();
 
@@ -912,6 +947,7 @@ mod tests {
         };
         assert!(record.usage.is_none());
         assert!(record.stream_timing.is_none());
+        assert!(record.tcp_stats.is_none());
     }
 
     #[test]
@@ -922,6 +958,7 @@ mod tests {
         recorder.sender().send(record(request("23:41:02"))).unwrap();
         recorder.shutdown();
         let connection = Connection::open(&db).unwrap();
+        store::simulate_v9(&connection);
         connection
             .execute_batch(
                 "ALTER TABLE requests DROP COLUMN stream_span_ms;
@@ -945,6 +982,7 @@ mod tests {
             assert_eq!(record.usage, request("").usage);
             assert_eq!(record.download, Some(2.25));
             assert!(record.stream_timing.is_none());
+            assert!(record.tcp_stats.is_none());
         };
         assert_old(&old[0]);
         assert_eq!(store::schema_version(&connection).unwrap(), 7);
@@ -954,13 +992,14 @@ mod tests {
         let timing = new_request.stream_timing.unwrap();
         recorder.sender().send(record(new_request)).unwrap();
         recorder.shutdown();
-        assert_eq!(store::schema_version(&connection).unwrap(), 9);
+        assert_eq!(store::schema_version(&connection).unwrap(), 10);
         assert_old(&reader.since(0.0).unwrap().0[0]);
         let (new, _) = reader.tail(cursor, Cursor::default()).unwrap();
         let [Stored::Request { record, .. }] = new.as_slice() else {
             panic!("expected only the new request")
         };
         assert_eq!(record.stream_timing, Some(timing));
+        assert_eq!(record.tcp_stats, request("").tcp_stats);
     }
 
     /// A schema-8 file has the chunk timing columns but not the chunk count or
@@ -974,6 +1013,7 @@ mod tests {
         recorder.sender().send(record(request("23:41:02"))).unwrap();
         recorder.shutdown();
         let connection = Connection::open(&db).unwrap();
+        store::simulate_v9(&connection);
         connection
             .execute_batch(
                 "ALTER TABLE requests DROP COLUMN stream_chunks;

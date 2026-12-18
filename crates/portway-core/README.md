@@ -152,6 +152,12 @@ dictionary state do not leak between instances. `DictionaryScope` partitions
 dictionaries by application identity instead of the default
 Authorization/Cookie fingerprint.
 
+With the `forwarder` feature, set `ForwarderConfig::record_tcp_stats` to
+`true` on the receiver's outbound router to observe Linux TCP retransmissions,
+send busy time and time limited by the peer's receive window. The setting
+defaults to `false`. Each `Event::Request` carries the final upload attempt's
+counter deltas in `RequestRecord::tcp_stats`, or `None` when unmeasured.
+
 Requests are buffered, with a configurable 256 MiB default limit; response
 bodies stream. WebSockets, CONNECT, HTTP/2, inbound TLS and unbounded streaming
 uploads are not supported. Dictionary storage is memory-only and bounded.

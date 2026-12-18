@@ -36,7 +36,7 @@ const QUEUE: usize = 4096;
 const POLL: Duration = Duration::from_millis(200);
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// `ts_unix` is the epoch second the row reached the store, not the request's
 /// own clock: the writer's clock is the one the window is measured against.
@@ -86,7 +86,11 @@ CREATE TABLE IF NOT EXISTS requests (
   stream_token_start_ms REAL,
   stream_token_start_tokens INTEGER,
   stream_token_end_ms REAL,
-  stream_token_end_tokens INTEGER
+  stream_token_end_tokens INTEGER,
+  tcp_retrans_segments INTEGER,
+  tcp_retrans_bytes INTEGER,
+  tcp_rwnd_limited_us INTEGER,
+  tcp_busy_us INTEGER
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts_unix);
 CREATE TABLE IF NOT EXISTS logs (
@@ -166,6 +170,16 @@ ALTER TABLE requests ADD COLUMN stream_token_end_ms REAL;
 ALTER TABLE requests ADD COLUMN stream_token_end_tokens INTEGER;
 ";
 
+/// v9 -> v10: TCP counters for this upstream upload. A NULL measurement is
+/// unknown, while an observed zero means no retransmissions or stalls. Some
+/// kernels report retransmitted segments without the corresponding byte count.
+const MIGRATE_V9: &str = "
+ALTER TABLE requests ADD COLUMN tcp_retrans_segments INTEGER;
+ALTER TABLE requests ADD COLUMN tcp_retrans_bytes INTEGER;
+ALTER TABLE requests ADD COLUMN tcp_rwnd_limited_us INTEGER;
+ALTER TABLE requests ADD COLUMN tcp_busy_us INTEGER;
+";
+
 const INSERT_REQUEST: &str = "INSERT INTO requests (
   ts_unix, model, method, path, status, dns_ms, tcp_ms, tls_ms, body_len,
   wire_len, coding, upload_ms, ttfb_ms, received, received_wire,
@@ -173,8 +187,9 @@ const INSERT_REQUEST: &str = "INSERT INTO requests (
   completion_tokens, reasoning_tokens, received_agent, upstream, tier, max_gap_ms,
   cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_30m_tokens, cache_write_12h_tokens,
   stream_span_ms, stream_max_gap_ms, stream_chunks, stream_token_start_ms,
-  stream_token_start_tokens, stream_token_end_ms, stream_token_end_tokens
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  stream_token_start_tokens, stream_token_end_ms, stream_token_end_tokens,
+  tcp_retrans_segments, tcp_retrans_bytes, tcp_rwnd_limited_us, tcp_busy_us
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 const INSERT_LOG: &str = "INSERT INTO logs (ts_unix, level, message) VALUES (?, ?, ?)";
 
@@ -395,7 +410,7 @@ fn open_create(db: &Path) -> Result<Connection, String> {
             } else {
                 const MIGRATIONS: [&str; SCHEMA_VERSION as usize - 1] = [
                     MIGRATE_V1, MIGRATE_V2, MIGRATE_V3, MIGRATE_V4, MIGRATE_V5, MIGRATE_V6,
-                    MIGRATE_V7, MIGRATE_V8,
+                    MIGRATE_V7, MIGRATE_V8, MIGRATE_V9,
                 ];
                 MIGRATIONS[version as usize - 1..].concat()
             };
@@ -607,6 +622,13 @@ fn insert(tx: &Transaction<'_>, batch: &[Event]) -> rusqlite::Result<()> {
                         .stream_timing
                         .and_then(|timing| timing.token_progress)
                         .map(|progress| clamp_i64(progress.end_tokens)),
+                    record.tcp_stats.map(|s| i64::from(s.retrans_segments)),
+                    record
+                        .tcp_stats
+                        .and_then(|s| s.retrans_bytes)
+                        .map(clamp_i64),
+                    record.tcp_stats.map(|s| clamp_i64(s.rwnd_limited_us)),
+                    record.tcp_stats.map(|s| clamp_i64(s.busy_us)),
                 ])?;
             }
             Event::Log { level, message, .. } => {
@@ -663,6 +685,19 @@ fn failure(err: &rusqlite::Error) {
     logfmt::from_store(Level::Error, &format!("sqlite: {err}"));
 }
 
+/// Make a v9 fixture for tests that exercise readers and migrations.
+#[cfg(test)]
+pub(crate) fn simulate_v9(db: &Connection) {
+    db.execute_batch(
+        "ALTER TABLE requests DROP COLUMN tcp_retrans_segments;
+         ALTER TABLE requests DROP COLUMN tcp_retrans_bytes;
+         ALTER TABLE requests DROP COLUMN tcp_rwnd_limited_us;
+         ALTER TABLE requests DROP COLUMN tcp_busy_us;
+         PRAGMA user_version = 9;",
+    )
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -672,7 +707,7 @@ mod tests {
 
     use super::*;
     use crate::forwarder::Coding;
-    use crate::telemetry::RequestRecord;
+    use crate::telemetry::{RequestRecord, TcpStats};
     use crate::usage::Usage;
 
     #[test]
@@ -719,6 +754,7 @@ mod tests {
             wire_len: 210_000,
             coding: Coding::Zstd,
             upload: Some(0.012),
+            tcp_stats: None,
             ttfb: 17.44,
             received: 521,
             received_wire: 98,
@@ -863,6 +899,62 @@ mod tests {
         assert_eq!(level, Level::Warning as i64);
         assert_eq!(message, "upstream 503");
         assert!(ts > 1_700_000_000.0, "ts_unix {ts}");
+    }
+
+    #[test]
+    fn tcp_counters_keep_unmeasured_and_measured_zero_distinct_across_upgrade() {
+        let dir = dir("tcp-upgrade");
+        ensure_dir(&dir).unwrap();
+        let path = dir.join(DB_FILE);
+        let event = |tcp_stats| {
+            let mut request = record(200, true);
+            request.tcp_stats = tcp_stats;
+            Event::Request(Arc::new(request))
+        };
+        let mut db = open_create(&path).unwrap();
+        write_batch(&mut db, &[event(None)]);
+        simulate_v9(&db);
+        drop(db);
+
+        let mut db = open_create(&path).unwrap();
+        assert_eq!(schema_version(&db).unwrap(), SCHEMA_VERSION);
+        let events = [
+            event(None),
+            event(Some(TcpStats {
+                retrans_bytes: Some(0),
+                ..TcpStats::default()
+            })),
+            event(Some(TcpStats {
+                retrans_segments: 2,
+                retrans_bytes: None,
+                rwnd_limited_us: 417,
+                busy_us: 9_821,
+            })),
+        ];
+        write_batch(&mut db, &events);
+
+        let mut query = db
+            .prepare(
+                "SELECT tcp_retrans_segments, tcp_retrans_bytes, tcp_rwnd_limited_us, tcp_busy_us
+                 FROM requests ORDER BY id",
+            )
+            .unwrap();
+        let counters: Vec<[Option<i64>; 4]> = query
+            .query_map([], |row| {
+                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            counters,
+            [
+                [None; 4],
+                [None; 4],
+                [Some(0); 4],
+                [Some(2), None, Some(417), Some(9_821)],
+            ]
+        );
     }
 
     #[test]

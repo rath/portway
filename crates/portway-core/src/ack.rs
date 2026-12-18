@@ -137,6 +137,7 @@ pub(crate) fn watch_drain_after(
             let fd = dup.as_raw_fd();
             if drained(|| unacked(fd), flushed, floor.as_deref()).await {
                 clock.mark_drained();
+                clock.finish_tcp(fd);
             }
         }
     }

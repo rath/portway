@@ -104,6 +104,10 @@ pub struct ForwarderConfig {
     /// Origin policy is selected by receiver configuration, not sender TOML.
     #[serde(skip)]
     pub origin_compression: crate::origin::OriginCompressionConfig,
+    /// Measure upstream TCP counter deltas for nonempty uploads on Linux.
+    /// The standalone CLI enables this on receiver routes.
+    #[serde(skip)]
+    pub record_tcp_stats: bool,
     pub dict: DictionaryPreference,
     pub level: i32,
     pub min_bytes: usize,
@@ -119,6 +123,7 @@ impl Default for ForwarderConfig {
             timeouts: TimeoutConfig::default(),
             coding: CodingPreference::Auto,
             origin_compression: Default::default(),
+            record_tcp_stats: false,
             dict: DictionaryPreference::Auto,
             level: 11,
             min_bytes: 1024,

@@ -2649,6 +2649,7 @@ mod tests {
             wire_len: 211_000,
             coding: Coding::Zstd,
             upload: Some(0.31),
+            tcp_stats: None,
             ttfb: 17.44,
             received: 521,
             received_wire: 63,

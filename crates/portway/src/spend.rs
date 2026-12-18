@@ -1019,6 +1019,7 @@ mod tests {
             wire_len: 1024,
             coding: Coding::None,
             upload: None,
+            tcp_stats: None,
             ttfb: 0.5,
             received: 512,
             received_wire: 512,
@@ -1470,6 +1471,7 @@ mod tests {
         assert!((legacy.cost().unwrap() - 0.015268).abs() < 1e-12);
         // Simulate a v6 database: readers do not migrate it and old rows stay unknown.
         let connection = rusqlite::Connection::open(&db).unwrap();
+        store::simulate_v9(&connection);
         for column in WRITE_COLUMNS.into_iter().chain([
             "stream_span_ms",
             "stream_max_gap_ms",

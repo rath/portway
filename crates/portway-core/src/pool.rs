@@ -526,12 +526,18 @@ impl Upstream {
         request: http::Request<TimedBody>,
         clock: Arc<PhaseClock>,
     ) -> Result<(http::Response<Incoming>, Lease), Retry> {
+        let measure_tcp = clock.measuring_tcp();
         clock.set_fd(conn.fd);
         conn.slot.set(clock);
         if conn.send.ready().await.is_err() {
             return Err(Retry::Again(Box::new(request)));
         }
-        match conn.send.try_send_request(request).await {
+        let result = conn.send.try_send_request(request).await;
+        if measure_tcp {
+            // A quick reply can beat the first poll of the ACK watcher.
+            conn.slot.response_headers();
+        }
+        match result {
             Ok(response) => Ok((
                 response,
                 Lease {

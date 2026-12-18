@@ -36,6 +36,8 @@ pub mod router;
 #[cfg(feature = "forwarder")]
 pub mod server;
 #[cfg(feature = "forwarder")]
+mod tcp_info;
+#[cfg(feature = "forwarder")]
 pub mod telemetry;
 #[cfg(feature = "forwarder")]
 pub mod time;

@@ -301,6 +301,7 @@ impl StatsView {
 
 pub struct Forwarder {
     origin_auto: bool,
+    record_tcp_stats: bool,
     origin: RwLock<Arc<OriginState>>,
     max_body_bytes: usize,
     response_headers_timeout: Option<Duration>,
@@ -369,6 +370,7 @@ impl Forwarder {
     pub(crate) fn new(name: &str, upstream: Arc<Upstream>, args: &ForwarderConfig) -> Self {
         Forwarder {
             origin_auto: args.origin_compression.mode == OriginCompressionMode::Auto,
+            record_tcp_stats: args.record_tcp_stats,
             origin: RwLock::new(Arc::default()),
             max_body_bytes: args.max_body_bytes,
             response_headers_timeout: args.timeouts.response_headers(name),
@@ -838,7 +840,9 @@ impl Forwarder {
         meter: Option<Arc<UploadMeter>>,
         attempt: (&InFlight, Coding),
     ) -> Result<(Response<Incoming>, Lease, Arc<PhaseClock>), UpstreamError> {
-        let clock = Arc::new(PhaseClock::new());
+        let clock = Arc::new(PhaseClock::for_upload(
+            self.record_tcp_stats && !wire.is_empty(),
+        ));
         attempt.0.flight().attempt(&clock, wire.len(), attempt.1);
         let mut builder = Request::builder().method(method).uri(uri.clone());
         {

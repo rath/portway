@@ -279,6 +279,7 @@ impl Config {
         compression.timeouts = self.timeouts.clone();
         if mode == Mode::Receive {
             compression.origin_compression = self.receiver.origin_compression.clone();
+            compression.record_tcp_stats = true;
             compression.coding = portway_core::CodingPreference::Off;
             compression.dict = portway_core::DictionaryPreference::Off;
         }

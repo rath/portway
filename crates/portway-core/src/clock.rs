@@ -1,15 +1,25 @@
 //! The connection and upload phases of one upstream request.
 //!
 //! Three tasks touch a clock — the request handler, the body that feeds the
-//! connection driver, and the send-queue watcher — so every field is atomic.
+//! connection driver, and the send-queue watcher.
 //! Durations are nanoseconds; instants are nanoseconds since `origin`.
 //! `UNSET` distinguishes "never measured" from a genuine zero.
 
 use std::os::fd::RawFd;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Instant;
 
+use crate::tcp_info::Snapshot;
+use crate::telemetry::TcpStats;
+
 const UNSET: u64 = u64::MAX;
+
+#[derive(Default)]
+struct UploadCounters {
+    start: OnceLock<Snapshot>,
+    delta: OnceLock<Option<TcpStats>>,
+}
 
 pub struct PhaseClock {
     origin: Instant,
@@ -18,6 +28,7 @@ pub struct PhaseClock {
     tls: AtomicU64,
     /// Socket backing the connection in use, for the send-queue counter.
     fd: AtomicI32,
+    counters: Option<Box<UploadCounters>>,
     upload_started: AtomicU64,
     upload_finished: AtomicU64,
     /// Send queue hit zero: the last byte was ACKed by the peer's kernel.
@@ -29,12 +40,17 @@ pub struct PhaseClock {
 
 impl PhaseClock {
     pub fn new() -> Self {
+        Self::for_upload(false)
+    }
+
+    pub(crate) fn for_upload(record_tcp_stats: bool) -> Self {
         PhaseClock {
             origin: Instant::now(),
             dns: AtomicU64::new(UNSET),
             tcp: AtomicU64::new(UNSET),
             tls: AtomicU64::new(UNSET),
             fd: AtomicI32::new(-1),
+            counters: (cfg!(target_os = "linux") && record_tcp_stats).then(Box::default),
             upload_started: AtomicU64::new(UNSET),
             upload_finished: AtomicU64::new(UNSET),
             drained: AtomicU64::new(UNSET),
@@ -101,7 +117,34 @@ impl PhaseClock {
     }
 
     pub fn mark_upload_started(&self) {
+        // The driver owns the live socket here. A stale pooled connection
+        // retried before handing off the body never establishes a baseline.
+        if let Some(counters) = &self.counters
+            && let Some(start) = self.fd().and_then(Snapshot::read)
+        {
+            let _ = counters.start.set(start);
+        }
         Self::stamp_once(&self.upload_started, self.now());
+    }
+
+    pub(crate) fn measuring_tcp(&self) -> bool {
+        self.counters.is_some()
+    }
+
+    /// ACKs, response headers and connection teardown can race. Freeze the
+    /// first sample before a subsequent upload can use this socket.
+    pub(crate) fn finish_tcp(&self, fd: RawFd) {
+        if let Some(counters) = &self.counters
+            && let Some(start) = counters.start.get()
+        {
+            counters
+                .delta
+                .get_or_init(|| Snapshot::read(fd)?.delta_since(*start));
+        }
+    }
+
+    pub(crate) fn tcp_stats(&self) -> Option<TcpStats> {
+        *self.counters.as_ref()?.delta.get()?
     }
 
     pub fn mark_body_handed(&self) {

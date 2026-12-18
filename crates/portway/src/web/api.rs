@@ -1,6 +1,7 @@
 //! The console's JSON, one builder per shape. The page reads nothing else, so
 //! this file and `webui/static/js/api.js` are the whole contract between the
-//! two. Durations are seconds, sizes are bytes, `null` is "not measured".
+//! two. Durations are seconds unless explicitly suffixed, sizes are bytes,
+//! and `null` is "not measured".
 //! Every label the terminal dashboard words for itself — routes, codings,
 //! compression status, usage notes, report lines — is worded here by the same
 //! code, so the two cannot disagree.
@@ -77,6 +78,7 @@ fn request(seq: u64, ts: f64, record: &RequestRecord) -> Value {
         "wire_len": record.wire_len,
         "coding": record.coding.name(),
         "upload": record.upload,
+        "tcp_stats": record.tcp_stats,
         "ttfb": record.ttfb,
         "received": record.received,
         "received_wire": record.received_wire,
@@ -322,6 +324,7 @@ pub fn report(report: &Report, text: bool) -> Value {
         "model": report.model,
         "rows": report.rows.iter().map(report_row).collect::<Vec<_>>(),
         "total": report.total.as_ref().map(report_row),
+        "tcp_by_upstream": report.tcp_by_upstream,
         "trouble": report.trouble.iter().map(|line| {
             let mut entry = match &line.entry {
                 Trouble::Request { ts, status, model, method, path, received, complete } => json!({
@@ -402,6 +405,7 @@ mod tests {
             wire_len: 0,
             coding: Coding::None,
             upload: None,
+            tcp_stats: None,
             ttfb: 0.1,
             received: 0,
             received_wire: 0,
@@ -465,6 +469,43 @@ mod tests {
         let (legacy, model) = decode(payload);
         assert_eq!(legacy.unsent_body_bytes, 0);
         assert_eq!(model.unsent_body_bytes, 0);
+    }
+
+    #[test]
+    fn events_preserve_optional_tcp_counters() {
+        let mut request = sample(Method::POST, "/messages", "model-a");
+        assert!(event(1, 1.0, &request)["tcp_stats"].is_null());
+        let stats = crate::telemetry::TcpStats {
+            retrans_segments: 1,
+            retrans_bytes: Some(1200),
+            rwnd_limited_us: 0,
+            busy_us: 1456,
+        };
+        let Event::Request(record) = &mut request else {
+            unreachable!()
+        };
+        Arc::make_mut(record).tcp_stats = Some(stats);
+        let payload = event(2, 1.0, &request);
+        assert_eq!(
+            payload["tcp_stats"],
+            json!({
+                "retrans_segments": 1, "retrans_bytes": 1200, "rwnd_limited_us": 0, "busy_us": 1456
+            })
+        );
+        #[cfg(feature = "tui")]
+        {
+            let decode = |payload| {
+                let wire: crate::remote::wire::WireEvent = serde_json::from_value(payload).unwrap();
+                let Event::Request(remote) = wire.into_event() else {
+                    unreachable!()
+                };
+                remote.tcp_stats
+            };
+            assert_eq!(decode(payload.clone()), Some(stats));
+            let mut old = payload;
+            old.as_object_mut().unwrap().remove("tcp_stats");
+            assert_eq!(decode(old), None);
+        }
     }
 
     #[test]

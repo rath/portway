@@ -78,6 +78,20 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// Linux TCP_INFO counter deltas for one upstream upload. Retransmissions
+/// include transport framing and are separate from the HTTP body byte count.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TcpStats {
+    /// TCP data segments retransmitted by this host.
+    pub retrans_segments: u32,
+    /// Payload bytes retransmitted, when the kernel provides the counter.
+    pub retrans_bytes: Option<u64>,
+    /// Microseconds the sender was limited by the peer's receive window.
+    pub rwnd_limited_us: u64,
+    /// Microseconds the TCP sender was busy, including receive-window stalls.
+    pub busy_us: u64,
+}
+
 /// One finished request, with the numbers the log line is rendered from.
 #[derive(Debug, Clone)]
 pub struct RequestRecord {
@@ -109,6 +123,8 @@ pub struct RequestRecord {
     pub coding: Coding,
     /// First body byte to the last byte ACKed by the peer's kernel.
     pub upload: Option<f64>,
+    /// Same attempt as `upload`. Absent when the socket could not be sampled.
+    pub tcp_stats: Option<TcpStats>,
     /// Time from the start of forwarding until the upstream response headers arrive.
     pub ttfb: f64,
     /// Response body as the agent got it, and as it came off the upstream.

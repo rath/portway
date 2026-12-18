@@ -96,6 +96,18 @@ mod timed {
         watcher: Option<tokio::task::AbortHandle>,
     }
 
+    impl SlotState {
+        // Access the raw fd only while holding the same lock that protects
+        // TimedIo::drop. If the driver closed first, it removed the clock.
+        fn finish_tcp(&self) {
+            if let Some(clock) = &self.clock
+                && let Some(fd) = clock.fd()
+            {
+                clock.finish_tcp(fd);
+            }
+        }
+    }
+
     /// Which request is currently using a pooled connection.
     ///
     /// HTTP/1.1 is strictly serial, so a connection has at most one clock at a
@@ -124,9 +136,16 @@ mod timed {
             self.armed.store(true, Ordering::Release);
         }
 
+        pub(crate) fn response_headers(&self) {
+            self.state.lock().unwrap().finish_tcp();
+        }
+
         pub fn clear(&self) {
             self.armed.store(false, Ordering::Release);
             let mut state = self.state.lock().unwrap();
+            // Cancellation can drop the lease while the sender is still
+            // blocked on a closed receive window, before any flush or ACK.
+            state.finish_tcp();
             state.clock = None;
             if let Some(watcher) = state.watcher.take() {
                 watcher.abort();
@@ -185,6 +204,17 @@ mod timed {
                 inner,
                 slot,
                 telemetry,
+            }
+        }
+    }
+
+    impl<S> Drop for TimedIo<S> {
+        fn drop(&mut self) {
+            // The driver may exit before dispatch sees the response/error.
+            // Finish outstanding observations before dropping the stream.
+            if let Ok(mut state) = self.slot.state.lock() {
+                state.finish_tcp();
+                state.clock = None;
             }
         }
     }

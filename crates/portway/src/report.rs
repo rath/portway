@@ -56,6 +56,17 @@ const CONNECT_SAMPLES: &str = "SELECT model,
     AND NOT (dns_ms IS NULL AND tcp_ms IS NULL AND tls_ms IS NULL)
   ORDER BY model";
 
+// Counters are scoped to an origin route. A partial byte count would look
+// like a complete total on a receiver upgraded to a newer kernel mid-window.
+const TCP_BY_UPSTREAM: &str = "SELECT upstream, COUNT(*), TOTAL(tcp_retrans_segments),
+    CASE WHEN COUNT(tcp_retrans_bytes) = COUNT(*) THEN TOTAL(tcp_retrans_bytes) END,
+    TOTAL(tcp_rwnd_limited_us), TOTAL(tcp_busy_us)
+  FROM requests
+  WHERE ts_unix >= ?1 AND ts_unix <= ?2 AND (?3 IS NULL OR model = ?3)
+    AND tcp_retrans_segments IS NOT NULL AND tcp_rwnd_limited_us IS NOT NULL
+    AND tcp_busy_us IS NOT NULL
+  GROUP BY upstream ORDER BY COUNT(*) DESC, upstream";
+
 const TROUBLE_REQUESTS: &str = "SELECT ts_unix, status, model, method, path, received, complete
   FROM requests
   WHERE ts_unix >= ?1 AND ts_unix <= ?2 AND (?3 IS NULL OR model = ?3) AND (status >= 400 OR complete = 0)
@@ -80,8 +91,20 @@ pub struct Report {
     /// Every row summed, with percentiles over the pooled samples; `None`
     /// exactly when `rows` is empty.
     pub total: Option<Row>,
+    /// Only uploads with measured TCP counters contribute to these rows.
+    pub tcp_by_upstream: Vec<UpstreamTcp>,
     /// The most recent `TROUBLE` entries, oldest first, each with its line.
     pub trouble: Vec<TroubleLine>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UpstreamTcp {
+    pub upstream: String,
+    pub uploads: i64,
+    pub retrans_segments: i64,
+    pub retrans_bytes: Option<i64>,
+    pub rwnd_limited_us: i64,
+    pub busy_us: i64,
 }
 
 /// One model's counts plus its timings. Timings are milliseconds, as stored.
@@ -146,6 +169,7 @@ pub fn load(db: &Path, since: Duration, model: Option<&str>) -> Result<Report, S
     let ttfb = Samples::load(&snapshot, TTFB_SAMPLES, from, to, model)?;
     let upload = Samples::load(&snapshot, UPLOAD_SAMPLES, from, to, model)?;
     let connect = Samples::load(&snapshot, CONNECT_SAMPLES, from, to, model)?;
+    let tcp_by_upstream = load_tcp(&snapshot, from, to, model)?;
     let trouble_lines = trouble(&snapshot, from, to, model)?;
     snapshot.commit().map_err(db_error)?;
 
@@ -172,6 +196,7 @@ pub fn load(db: &Path, since: Duration, model: Option<&str>) -> Result<Report, S
         to,
         rows,
         total,
+        tcp_by_upstream,
         trouble: trouble_lines,
     })
 }
@@ -203,6 +228,10 @@ pub fn render_text(report: &Report) -> String {
             out.push_str(&volume_table(&rows));
             out.push('\n');
             out.push_str(&timing_table(&rows));
+            if !report.tcp_by_upstream.is_empty() {
+                out.push_str("\nTCP uploads by upstream\n");
+                out.push_str(&tcp_table(&report.tcp_by_upstream));
+            }
         }
     }
 
@@ -278,6 +307,31 @@ fn load_aggregates(
                 received: total_i64(row, 10)?,
                 received_wire: total_i64(row, 11)?,
                 uploaded_raw: total_i64(row, 12)?,
+            })
+        })
+        .map_err(db_error)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_error)
+}
+
+fn load_tcp(
+    connection: &Connection,
+    from: f64,
+    to: f64,
+    model: Option<&str>,
+) -> Result<Vec<UpstreamTcp>, String> {
+    if store::schema_version(connection)? < 10 {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(TCP_BY_UPSTREAM).map_err(db_error)?;
+    let rows = statement
+        .query_map(params![from, to, model], |row| {
+            Ok(UpstreamTcp {
+                upstream: row.get(0)?,
+                uploads: row.get(1)?,
+                retrans_segments: total_i64(row, 2)?,
+                retrans_bytes: row.get::<_, Option<f64>>(3)?.map(|n| n as i64),
+                rwnd_limited_us: total_i64(row, 4)?,
+                busy_us: total_i64(row, 5)?,
             })
         })
         .map_err(db_error)?;
@@ -457,6 +511,43 @@ fn timing_row(row: &Row) -> Vec<String> {
         ms(row.conn_mean),
     ]
     .to_vec()
+}
+
+fn tcp_table(upstreams: &[UpstreamTcp]) -> String {
+    let rows: Vec<_> = upstreams
+        .iter()
+        .map(|row| {
+            vec![
+                sanitize(&row.upstream),
+                row.uploads.to_string(),
+                row.retrans_segments.to_string(),
+                row.retrans_bytes
+                    .map_or_else(|| "-".into(), |n| n.to_string()),
+                format!("{:.3}", row.rwnd_limited_us as f64 / 1_000.0),
+                format!("{:.3}", row.busy_us as f64 / 1_000.0),
+                if row.busy_us > 0 {
+                    format!(
+                        "{:.1}%",
+                        100.0 * row.rwnd_limited_us as f64 / row.busy_us as f64
+                    )
+                } else {
+                    "-".into()
+                },
+            ]
+        })
+        .collect();
+    table(
+        &[
+            "upstream",
+            "uploads",
+            "retrans seg",
+            "retrans B",
+            "rwnd ms",
+            "busy ms",
+            "rwnd/busy",
+        ],
+        &rows,
+    )
 }
 
 /// The `_ms` columns are milliseconds; every duration in the report is printed
@@ -672,6 +763,7 @@ mod tests {
             wire_len: 512,
             coding: Coding::Zstd,
             upload: Some(0.010),
+            tcp_stats: None,
             ttfb: 0.5,
             received: 1024,
             received_wire: 256,
@@ -739,6 +831,69 @@ mod tests {
             .unwrap();
         store.shutdown();
         dir
+    }
+
+    #[test]
+    fn tcp_totals_group_measured_uploads_by_route_and_respect_model_filters() {
+        use crate::telemetry::TcpStats;
+
+        let dir = dir("tcp-by-route");
+        let path = dir.join(store::DB_FILE);
+        let store = store::spawn(&dir, 0).unwrap();
+        let sender = store.sender();
+        let measured = TcpStats {
+            retrans_segments: 2,
+            retrans_bytes: Some(256),
+            rwnd_limited_us: 1500,
+            busy_us: 3000,
+        };
+        let zero = TcpStats {
+            retrans_bytes: Some(0),
+            ..TcpStats::default()
+        };
+        for (upstream, model, stats) in [
+            ("one", "model-a", Some(measured)),
+            ("one", "model-a", None),
+            (
+                "one",
+                "model-b",
+                Some(TcpStats {
+                    retrans_bytes: None,
+                    busy_us: 7000,
+                    ..zero
+                }),
+            ),
+            ("two", "model-a", Some(zero)),
+            ("unmeasured", "model-a", None),
+        ] {
+            let mut request = record(model, 200, true);
+            request.upstream = upstream.into();
+            request.tcp_stats = stats;
+            sender.send(Event::Request(Arc::new(request))).unwrap();
+        }
+        store.shutdown();
+        let since = Duration::from_secs(60);
+        let all = load(&path, since, None).unwrap();
+        assert_eq!(all.tcp_by_upstream.len(), 2);
+        let text = render_text(&all);
+        assert_eq!(
+            row(&text, "one"),
+            ["one", "2", "2", "-", "1.500", "10.000", "15.0%"]
+        );
+        assert_eq!(
+            row(&text, "two"),
+            ["two", "1", "0", "0", "0.000", "0.000", "-"]
+        );
+        let filtered = render(&path, since, Some("model-a")).unwrap();
+        assert_eq!(
+            row(&filtered, "one"),
+            ["one", "1", "2", "256", "1.500", "3.000", "50.0%"]
+        );
+
+        let db = Connection::open(&path).unwrap();
+        store::simulate_v9(&db);
+        assert!(load(&path, since, None).unwrap().tcp_by_upstream.is_empty());
+        assert_eq!(store::schema_version(&db).unwrap(), 9);
     }
 
     #[test]

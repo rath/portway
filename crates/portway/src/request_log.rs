@@ -74,6 +74,18 @@ pub fn render(record: &RequestRecord) -> String {
         ),
         down(record, agent_coding, &download),
     ];
+    if let Some(tcp) = record.tcp_stats {
+        let bytes = tcp
+            .retrans_bytes
+            .map_or_else(|| "-".into(), |n| n.to_string());
+        segments.push(format!(
+            "upstream={} retrans_segments={} retrans_bytes={bytes} rwnd_limited_us={} busy_us={}",
+            sanitize(&record.upstream),
+            tcp.retrans_segments,
+            tcp.rwnd_limited_us,
+            tcp.busy_us,
+        ));
+    }
     // The longest silence after the first byte, which only an answer that
     // sent one can have.
     if let Some(gap) = record.max_gap {
@@ -222,6 +234,7 @@ mod tests {
             wire_len: 0,
             coding: Coding::None,
             upload: None,
+            tcp_stats: None,
             ttfb: 1.0,
             received: 100_000,
             received_wire,
@@ -255,6 +268,24 @@ mod tests {
             }
         }
         plain.rsplit(" | ").next().unwrap().to_string()
+    }
+
+    #[test]
+    fn tcp_upload_log_keeps_unavailable_and_zero_distinct() {
+        let mut request = record(0, "identity", None, 0);
+        assert!(!render(&request).contains("retrans_segments"));
+        request.upstream = "origin\nname".into();
+        request.tcp_stats = Some(crate::telemetry::TcpStats {
+            retrans_segments: 3,
+            retrans_bytes: None,
+            rwnd_limited_us: 0,
+            busy_us: 1056,
+        });
+        assert!(render(&request).contains(
+            "upstream=origin name retrans_segments=3 retrans_bytes=- rwnd_limited_us=0 busy_us=1056"
+        ));
+        request.tcp_stats.as_mut().unwrap().retrans_bytes = Some(2048);
+        assert!(render(&request).contains("retrans_bytes=2048"));
     }
 
     #[test]

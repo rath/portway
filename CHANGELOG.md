@@ -7,6 +7,20 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Recording upgrades SQLite to schema 10. Older recorders cannot start on
+  the upgraded file. See [rollback preparation](docs/operations.md#recording-and-reports).
+- `portway-core` adds `record_tcp_stats` to `ForwarderConfig` and `tcp_stats`
+  to `RequestRecord`. Use `false` and `None` respectively in existing struct literals.
+
+### Added
+
+- Linux receivers record TCP retransmissions, sender busy time and time
+  limited by the peer's receive window for each measured upload. The
+  [receiver report](docs/operations.md#receiver-tcp-uploads) groups totals by
+  upstream. Request logs, SQLite and the web API expose individual samples.
+
 ## [0.9.0] - 2026-12-18
 
 ### Breaking changes
