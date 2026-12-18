@@ -1466,7 +1466,7 @@ impl Forwarder {
         else {
             return;
         };
-        if stored.trim().eq_ignore_ascii_case(&dict::hex(&store.hash)) {
+        if dict::parse_hex(stored.trim()) == Some(store.hash) {
             // A concurrent refusal or capability change can clear the ring
             // while this request is in flight. Serialize the check and insert
             // with that clear so disabled routes do not retain late bodies.

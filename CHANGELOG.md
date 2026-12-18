@@ -7,6 +7,25 @@ version may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Add `dict::DCZ_HEADER_BYTES`, `dict::parse_hex`, `dict::parse_header`,
+  `dict::compress_with_hash`, `dict::decompress`, `dict::decompress_zstd`,
+  `dict::DecompressError`, and `dict::common_prefix_len`.
+- Add `dict::RingConfig`, `dict::MatchStrategy` (`Hybrid` and O(1)-confirm
+  `Prefix`), `dict::Candidate`, and `dict::ScopedRing<S>` with configurable
+  per-scope limits, global byte budgets, min/max base bounds, TTL expiry,
+  parent replacement (`confirm_replacing`), multi-candidate ranking (`ranked`),
+  scope/predicate eviction (`forget_scope`, `forget_scopes_where`), proactive
+  expiry (`prune_expired`, `prune_expired_at`), and byte accounting (`bytes`).
+  Mirror the new controls on `dict::Ring`.
+
+### Changed
+
+- Recover gracefully from poisoned dictionary mutexes in `dict` instead of
+  panicking, and parse `X-Dict-Stored` in `Forwarder` without allocating a hex
+  string.
+
 ## [0.8.0] - 2026-12-16
 
 ### Breaking changes
