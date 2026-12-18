@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 pub const STATS_PATH: &str = "/__portway/stats";
 pub const HEALTH_PATH: &str = "/__portway/health";
-pub const CAPABILITIES_PATH: &str = "/__portway/capabilities";
+pub use crate::receiver::CAPABILITIES_PATH;
 
 /// The first segment of every management path, on every hop.
 const RESERVED_SEGMENT: &str = "__portway";

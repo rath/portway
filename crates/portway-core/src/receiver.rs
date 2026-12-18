@@ -16,6 +16,7 @@ use std::{
 };
 
 pub const ERROR_HEADER: &str = "x-portway-decode-error";
+pub const CAPABILITIES_PATH: &str = "/__portway/capabilities";
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -86,14 +87,35 @@ struct Store {
     bytes: usize,
 }
 impl Store {
-    fn expire(&mut self, ttl: Duration) {
+    fn expire_at(&mut self, now: Instant, ttl: Duration) -> usize {
+        let mut removed = 0;
         while self
             .entries
             .front()
-            .is_some_and(|e| e.used.elapsed() >= ttl)
+            .is_some_and(|e| now.saturating_duration_since(e.used) >= ttl)
         {
-            self.bytes -= self.entries.pop_front().expect("front exists").body.len();
+            let expired = self.entries.pop_front().expect("front exists");
+            self.bytes = self.bytes.saturating_sub(expired.body.len());
+            removed += 1;
         }
+        removed
+    }
+    fn expire(&mut self, ttl: Duration) {
+        self.expire_at(Instant::now(), ttl);
+    }
+    fn forget_scope(&mut self, scope: &DictionaryScope) {
+        self.entries.retain(|entry| {
+            if &entry.scope == scope {
+                self.bytes = self.bytes.saturating_sub(entry.body.len());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
     }
     fn get(&mut self, scope: &DictionaryScope, hash: &Hash, ttl: Duration) -> Option<Bytes> {
         self.expire(ttl);
@@ -249,9 +271,32 @@ impl Receiver {
         }
         response
     }
+    fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// Release expired dictionary entries proactively (for example from a
+    /// periodic background sweep), returning how many entries were evicted.
+    pub fn prune_expired(&self) -> usize {
+        self.prune_expired_at(Instant::now())
+    }
+    /// Deterministic variant of [`Self::prune_expired`] evaluated at `now`.
+    pub fn prune_expired_at(&self, now: Instant) -> usize {
+        self.lock_store()
+            .expire_at(now, Duration::from_secs(self.config.dictionary_ttl_seconds))
+    }
+    /// Drop all retained dictionaries belonging to `scope`.
+    pub fn forget_scope(&self, scope: &DictionaryScope) {
+        self.lock_store().forget_scope(scope);
+    }
+    /// Drop every retained dictionary across all scopes.
+    pub fn clear_dictionaries(&self) {
+        self.lock_store().clear();
+    }
     pub fn snapshot(&self) -> serde_json::Value {
         let counters = &self.counters;
-        let store = self.store.lock().expect("dictionary store");
+        let store = self.lock_store();
         serde_json::json!({"decoded_requests":counters.decoded.load(Ordering::Relaxed),
             "wire_bytes":counters.wire.load(Ordering::Relaxed),"body_bytes":counters.plain.load(Ordering::Relaxed),
             "dict_hits":counters.hits.load(Ordering::Relaxed),"dict_misses":counters.misses.load(Ordering::Relaxed),
@@ -367,9 +412,7 @@ impl Receiver {
         F: FnOnce(Request<Bytes>) -> Fut,
         Fut: std::future::Future<Output = Response<OutBody>>,
     {
-        if request.method() == http::Method::GET
-            && request.uri().path() == crate::router::CAPABILITIES_PATH
-        {
+        if request.method() == http::Method::GET && request.uri().path() == CAPABILITIES_PATH {
             return self.capabilities();
         }
         let decoded = match self.decode(request).await {
@@ -390,11 +433,10 @@ impl Receiver {
             "gzip" | "x-gzip" => inflate_gzip(&raw, self.config.max_body_bytes)?,
             "zstd" => inflate_zstd(&raw, None, &self.config)?,
             "dcz" => {
-                if raw.len() < 40 || raw[..8] != dict::DCZ_MAGIC {
+                let Some((hash, payload)) = dict::parse_header(&raw) else {
                     return Err(reject(400, "invalid dcz header"));
-                }
-                let hash: Hash = raw[8..40].try_into().expect("32 byte hash");
-                let base = self.store.lock().expect("dictionary store").get(
+                };
+                let base = self.lock_store().get(
                     &scope,
                     &hash,
                     Duration::from_secs(self.config.dictionary_ttl_seconds),
@@ -403,17 +445,14 @@ impl Receiver {
                     self.counters.misses.fetch_add(1, Ordering::Relaxed);
                     return Err(reject(412, "dictionary not found"));
                 };
-                let body = inflate_zstd(&raw[40..], Some(&base), &self.config)?;
+                let body = inflate_zstd(payload, Some(&base), &self.config)?;
                 self.counters.hits.fetch_add(1, Ordering::Relaxed);
                 body
             }
             _ => return Err(reject(415, "unsupported content encoding")),
         };
         let hash = if keep && self.config.dictionary_bytes > 0 {
-            self.store
-                .lock()
-                .expect("dictionary store")
-                .put(scope, body.clone(), &self.config)
+            self.lock_store().put(scope, body.clone(), &self.config)
         } else {
             None
         };
@@ -432,6 +471,12 @@ pub struct DecodeError {
 impl DecodeError {
     pub fn status(&self) -> StatusCode {
         self.status
+    }
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    pub fn is_dict_miss(&self) -> bool {
+        self.status == StatusCode::PRECONDITION_FAILED
     }
     pub fn into_response(self) -> Response<OutBody> {
         let mut response = json_response(
@@ -502,46 +547,15 @@ fn inflate_zstd(
     base: Option<&[u8]>,
     config: &ReceiverConfig,
 ) -> Result<Bytes, DecodeError> {
-    use zstd::zstd_safe::{DCtx, DParameter, InBuffer, OutBuffer};
-    if raw.len() < 5 || raw[..4] != [0x28, 0xb5, 0x2f, 0xfd] {
-        return Err(reject(400, "invalid zstd frame"));
-    }
-    if base.is_some() && raw[4] & 4 == 0 {
-        return Err(reject(400, "dcz requires a content checksum"));
-    }
-    let mut decoder = DCtx::create();
-    decoder
-        .set_parameter(DParameter::WindowLogMax(config.max_window_bytes.ilog2()))
-        .map_err(|_| reject(400, "invalid zstd window limit"))?;
-    if let Some(base) = base {
-        decoder
-            .ref_prefix(base)
-            .map_err(|_| reject(400, "invalid dictionary"))?;
-    }
-    let mut input = InBuffer::around(raw);
-    let mut out = Vec::new();
-    let mut scratch = [0; 65536];
-    loop {
-        let before = input.pos();
-        let mut output = OutBuffer::around(&mut scratch);
-        let remaining = decoder
-            .decompress_stream(&mut output, &mut input)
-            .map_err(|_| reject(400, "invalid zstd stream"))?;
-        let written = output.pos();
-        if written > config.max_body_bytes.saturating_sub(out.len()) {
-            return Err(reject(413, "decoded body exceeds configured limit"));
-        }
-        out.extend_from_slice(&scratch[..written]);
-        if remaining == 0 {
-            if input.pos() != raw.len() {
-                return Err(reject(400, "trailing zstd data"));
-            }
-            return Ok(exact(out));
-        }
-        if input.pos() == before && written == 0 {
-            return Err(reject(400, "truncated zstd stream"));
-        }
-    }
+    dict::decompress_zstd(raw, base, config.max_body_bytes, config.max_window_bytes)
+        .map(Bytes::from)
+        .map_err(|err| {
+            let status = match err {
+                dict::DecompressError::TooLarge => 413,
+                _ => 400,
+            };
+            reject(status, &err.to_string())
+        })
 }
 
 /// The decoded body without the spare capacity growth left behind, up to half
@@ -688,5 +702,82 @@ mod tests {
                 .get(&scope, &first, Duration::from_secs(3600))
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn receiver_supports_proactive_expiry_scope_eviction_and_error_inspection() {
+        let config = ReceiverConfig {
+            min_dictionary_bytes: 8,
+            max_dictionary_bytes: 1024,
+            max_body_bytes: 2048,
+            dictionary_bytes: 2048,
+            dictionary_ttl_seconds: 60,
+            ..ReceiverConfig::default()
+        };
+        let receiver = Receiver::new(config).unwrap();
+        let alice = DictionaryScope::new(b"alice");
+        let bob = DictionaryScope::new(b"bob");
+        let payload = Bytes::from_static(b"hello dictionary store payload");
+        let compressed = zstd::bulk::compress(&payload, 3).unwrap();
+
+        for scope in [&alice, &bob] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-encoding", "zstd")
+                .header(dict::STORE_HEADER, "1")
+                .body(http_body_util::Full::new(Bytes::from(compressed.clone())))
+                .unwrap();
+            req.extensions_mut().insert(scope.clone());
+            receiver.decode(req).await.unwrap();
+        }
+        assert_eq!(receiver.snapshot()["dictionary_entries"], 2);
+
+        receiver.forget_scope(&alice);
+        assert_eq!(receiver.snapshot()["dictionary_entries"], 1);
+        assert_eq!(receiver.snapshot()["dictionary_bytes"], payload.len());
+
+        // A missing dictionary reports status 412, is_dict_miss() == true, and message().
+        let dcz_wire = dict::compress(
+            b"hello dictionary store payload turn 2",
+            &dict::Base {
+                hash: dict::sha256(&payload),
+                body: payload.clone(),
+            },
+            3,
+        )
+        .unwrap();
+        let mut miss_req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("content-encoding", dict::ADVERTISED_AS)
+            .body(http_body_util::Full::new(Bytes::from(dcz_wire)))
+            .unwrap();
+        miss_req.extensions_mut().insert(alice.clone());
+        let err = receiver.decode(miss_req).await.err().unwrap();
+        assert_eq!(err.status(), StatusCode::PRECONDITION_FAILED);
+        assert!(err.is_dict_miss());
+        assert_eq!(err.message(), "dictionary not found");
+
+        // Proactive TTL sweep releases Bob's idle entry without another request.
+        let future = Instant::now() + Duration::from_secs(60);
+        assert_eq!(receiver.prune_expired_at(future), 1);
+        assert_eq!(receiver.snapshot()["dictionary_entries"], 0);
+        assert_eq!(receiver.snapshot()["dictionary_bytes"], 0);
+
+        // clear_dictionaries empties the store immediately.
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("content-encoding", "zstd")
+            .header(dict::STORE_HEADER, "1")
+            .body(http_body_util::Full::new(Bytes::from(compressed)))
+            .unwrap();
+        req.extensions_mut().insert(bob);
+        receiver.decode(req).await.unwrap();
+        assert_eq!(receiver.snapshot()["dictionary_entries"], 1);
+        receiver.clear_dictionaries();
+        assert_eq!(receiver.snapshot()["dictionary_entries"], 0);
+        assert_eq!(receiver.snapshot()["dictionary_bytes"], 0);
     }
 }

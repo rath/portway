@@ -19,12 +19,16 @@ version may contain breaking changes.
   scope/predicate eviction (`forget_scope`, `forget_scopes_where`), proactive
   expiry (`prune_expired`, `prune_expired_at`), and byte accounting (`bytes`).
   Mirror the new controls on `dict::Ring`.
+- Add `receiver::CAPABILITIES_PATH`, `Receiver::prune_expired`,
+  `Receiver::prune_expired_at`, `Receiver::forget_scope`,
+  `Receiver::clear_dictionaries`, `DecodeError::message`, and
+  `DecodeError::is_dict_miss`.
 
 ### Changed
 
-- Recover gracefully from poisoned dictionary mutexes in `dict` instead of
-  panicking, and parse `X-Dict-Stored` in `Forwarder` without allocating a hex
-  string.
+- Recover gracefully from poisoned dictionary mutexes in `dict` and `receiver`
+  instead of panicking, and parse `X-Dict-Stored` in `Forwarder` without
+  allocating a hex string.
 
 ## [0.8.0] - 2026-12-16
 
