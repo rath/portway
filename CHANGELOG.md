@@ -21,14 +21,19 @@ version may contain breaking changes.
   inbound decoding without `hyper`, `rustls`, or `aws-lc-rs`.
 - Add `dict::DCZ_HEADER_BYTES`, `dict::parse_hex`, `dict::parse_header`,
   `dict::compress_with_hash`, `dict::decompress`, `dict::decompress_zstd`,
-  `dict::DecompressError`, and `dict::common_prefix_len`.
+  `dict::DecompressError` (`#[non_exhaustive]`), and `dict::common_prefix_len`.
+  `dict::decompress` leaves matching the header's hash to the caller; a wrong
+  base fails the frame's checksum.
 - Add `dict::RingConfig`, `dict::MatchStrategy` (`Hybrid` and O(1)-confirm
   `Prefix`), `dict::Candidate`, and `dict::ScopedRing<S>` with configurable
   per-scope limits, global byte budgets, min/max base bounds, TTL expiry,
   parent replacement (`confirm_replacing`), multi-candidate ranking (`ranked`),
   scope/predicate eviction (`forget_scope`, `forget_scopes_where`), proactive
   expiry (`prune_expired`, `prune_expired_at`), and byte accounting (`bytes`).
-  Mirror the new controls on `dict::Ring`.
+  Mirror the new controls on `dict::Ring`. A predicate that panics leaves the
+  ring's entries, order and byte count as they were.
+- Add `examples/dictionary.rs` to `portway-core`: the README's codec and ring
+  example, which the checks run with `--no-default-features`.
 - Add `receiver::CAPABILITIES_PATH`, `Receiver::prune_expired`,
   `Receiver::prune_expired_at`, `Receiver::forget_scope`,
   `Receiver::clear_dictionaries`, `DecodeError::message`, and

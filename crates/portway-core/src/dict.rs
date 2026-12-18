@@ -284,15 +284,17 @@ impl<S> History<S> {
         removed
     }
 
-    fn remove_confirmed(&mut self, mut predicate: impl FnMut(&Confirmed<S>) -> bool) {
-        self.confirmed.retain(|entry| {
-            if predicate(entry) {
-                self.bytes = self.bytes.saturating_sub(entry.base.body.len());
-                false
-            } else {
-                true
-            }
+    fn remove_confirmed(&mut self, predicate: impl FnMut(&Confirmed<S>) -> bool) {
+        let doomed = positions(&self.confirmed, predicate);
+        self.remove_confirmed_at(doomed);
+    }
+
+    fn remove_confirmed_at(&mut self, doomed: Vec<usize>) {
+        let mut freed = 0;
+        remove_positions(&mut self.confirmed, doomed, |entry| {
+            freed += entry.base.body.len();
         });
+        self.bytes = self.bytes.saturating_sub(freed);
     }
 
     fn pop_oldest(&mut self) -> Option<Confirmed<S>> {
@@ -306,6 +308,36 @@ impl<S> History<S> {
         self.bytes = self.bytes.saturating_sub(removed.base.body.len());
         Some(removed)
     }
+}
+
+/// Ascending positions of the entries `predicate` selects.
+///
+/// A caller's predicate, or its scope's `Eq`, may panic, and the ring outlives
+/// a poisoned lock. Deciding before removing leaves the entries, their order
+/// and the byte count as they were when it does.
+fn positions<T>(entries: &VecDeque<T>, mut predicate: impl FnMut(&T) -> bool) -> Vec<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| predicate(entry).then_some(at))
+        .collect()
+}
+
+/// Remove the entries at the ascending positions `doomed`, reporting each one.
+fn remove_positions<T>(entries: &mut VecDeque<T>, doomed: Vec<usize>, mut removed: impl FnMut(&T)) {
+    if doomed.is_empty() {
+        return;
+    }
+    let mut doomed = doomed.into_iter().peekable();
+    let mut at = 0;
+    entries.retain(|entry| {
+        let remove = doomed.next_if_eq(&at).is_some();
+        at += 1;
+        if remove {
+            removed(entry);
+        }
+        !remove
+    });
 }
 
 /// Bounded, scope-partitioned dictionary history keyed by an application scope `S`.
@@ -359,9 +391,12 @@ impl<S> ScopedRing<S> {
     /// Drop every confirmed base (and recent observation) whose scope matches `predicate`.
     pub fn forget_scopes_where(&self, mut predicate: impl FnMut(&S) -> bool) {
         let mut history = self.lock();
-        history.remove_confirmed(|entry| predicate(&entry.scope));
+        let confirmed = positions(&history.confirmed, |entry| predicate(&entry.scope));
         #[cfg(any(feature = "forwarder", test))]
-        history.recent.retain(|entry| !predicate(&entry.scope));
+        let recent = positions(&history.recent, |entry| predicate(&entry.scope));
+        history.remove_confirmed_at(confirmed);
+        #[cfg(any(feature = "forwarder", test))]
+        remove_positions(&mut history.recent, recent, |_| {});
     }
 
     pub fn clear(&self) {
@@ -397,45 +432,46 @@ impl<S: Clone + Eq> ScopedRing<S> {
 
     /// Deterministic variant of [`Self::ranked`] evaluated at `now`.
     pub fn ranked_at(&self, body: &[u8], scope: &S, now: Instant) -> Vec<Candidate> {
-        let use_fingerprint =
-            self.config.matching == MatchStrategy::Hybrid && body.len() >= LARGE_BODY_BYTES;
-        if body.len() > self.config.max_window_bytes
-            || (use_fingerprint
-                && !fits_hybrid_window(
-                    body.len(),
-                    self.config.max_base_bytes,
-                    self.config.max_window_bytes,
-                ))
-        {
-            return Vec::new();
-        }
-        let candidates = self.snapshot_scope(body.len(), scope, now);
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-        let fingerprint = use_fingerprint.then(|| Fingerprint::new(body));
-        self.score_candidates(candidates, body, fingerprint.as_ref())
+        let mut scored = self.scored(body, scope, now);
+        scored.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
+        scored
+            .into_iter()
+            .map(|(shared_bytes, _, base)| Candidate { base, shared_bytes })
+            .collect()
     }
 
     fn pick_at(&self, body: &[u8], scope: &S, now: Instant) -> Option<Base> {
-        let use_fingerprint =
-            self.config.matching == MatchStrategy::Hybrid && body.len() >= LARGE_BODY_BYTES;
-        if body.len() > self.config.max_window_bytes
-            || (use_fingerprint
-                && !fits_hybrid_window(
-                    body.len(),
+        best(self.scored(body, scope, now))
+    }
+
+    /// How a body of `body_len` bytes is matched: `None` when no base can
+    /// serve it, otherwise whether block fingerprints score the candidates
+    /// rather than the common prefix.
+    fn matching_for(&self, body_len: usize) -> Option<bool> {
+        let by_fingerprint =
+            self.config.matching == MatchStrategy::Hybrid && body_len >= LARGE_BODY_BYTES;
+        let fits = body_len <= self.config.max_window_bytes
+            && (!by_fingerprint
+                || fits_hybrid_window(
+                    body_len,
                     self.config.max_base_bytes,
                     self.config.max_window_bytes,
-                ))
-        {
-            return None;
-        }
+                ));
+        fits.then_some(by_fingerprint)
+    }
+
+    /// Every base in `scope` that can serve `body`, scored. The body is
+    /// fingerprinted only when there is a base to compare it with.
+    fn scored(&self, body: &[u8], scope: &S, now: Instant) -> Vec<Scored> {
+        let Some(by_fingerprint) = self.matching_for(body.len()) else {
+            return Vec::new();
+        };
         let candidates = self.snapshot_scope(body.len(), scope, now);
         if candidates.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let fingerprint = use_fingerprint.then(|| Fingerprint::new(body));
-        self.select_best(candidates, body, fingerprint.as_ref())
+        let fingerprint = by_fingerprint.then(|| Fingerprint::new(body));
+        score(candidates, body, fingerprint.as_ref())
     }
 
     fn snapshot_scope(
@@ -458,50 +494,6 @@ impl<S: Clone + Eq> ScopedRing<S> {
             })
             .map(|entry| (entry.base.clone(), entry.fingerprint.clone()))
             .collect()
-    }
-
-    fn score_candidates(
-        &self,
-        candidates: Vec<(Base, Option<Arc<Fingerprint>>)>,
-        body: &[u8],
-        fingerprint: Option<&Fingerprint>,
-    ) -> Vec<Candidate> {
-        let mut scored: Vec<(usize, usize, Base)> = candidates
-            .into_iter()
-            .enumerate()
-            .filter_map(|(order, (base, entry_fp))| {
-                let shared = match fingerprint {
-                    Some(current) => current.reuse_score(entry_fp.as_deref()?)?,
-                    None => common_prefix_len(&base.body, body),
-                };
-                Some((shared, order, base))
-            })
-            .collect();
-        scored.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
-        scored
-            .into_iter()
-            .map(|(shared_bytes, _, base)| Candidate { base, shared_bytes })
-            .collect()
-    }
-
-    fn select_best(
-        &self,
-        candidates: Vec<(Base, Option<Arc<Fingerprint>>)>,
-        body: &[u8],
-        fingerprint: Option<&Fingerprint>,
-    ) -> Option<Base> {
-        candidates
-            .into_iter()
-            .enumerate()
-            .filter_map(|(order, (base, entry_fp))| {
-                let shared = match fingerprint {
-                    Some(current) => current.reuse_score(entry_fp.as_deref()?)?,
-                    None => common_prefix_len(&base.body, body),
-                };
-                Some((shared, order, base))
-            })
-            .max_by_key(|(shared, order, _)| (*shared, *order))
-            .map(|(_, _, base)| base)
     }
 
     /// Retain a confirmed base in `scope`.
@@ -603,34 +595,19 @@ impl<S: Clone + Eq> ScopedRing<S> {
 
     #[cfg(any(feature = "forwarder", test))]
     pub(crate) fn prepare(&self, body: &[u8], scope: &S) -> (Option<Base>, Option<StoreRequest>) {
-        let now = Instant::now();
-        if body.len() > self.config.max_window_bytes {
+        let Some(by_fingerprint) = self.matching_for(body.len()) else {
             return (None, None);
-        }
-        let hybrid = self.config.matching == MatchStrategy::Hybrid;
-        if hybrid
-            && !fits_hybrid_window(
-                body.len(),
-                self.config.max_base_bytes,
-                self.config.max_window_bytes,
-            )
-        {
-            return (None, None);
-        }
-        let fingerprint = if hybrid {
-            Fingerprint::for_matching(body)
-        } else {
-            None
         };
-        let large = fingerprint
-            .as_ref()
-            .filter(|_| body.len() >= LARGE_BODY_BYTES);
-        let candidates = self.snapshot_scope(body.len(), scope, now);
-        let base = if candidates.is_empty() {
-            None
-        } else {
-            self.select_best(candidates, body, large.map(Arc::as_ref))
+        // A body below the large threshold is still fingerprinted when it is
+        // big enough to serve a large one later, and that travels with the
+        // store request.
+        let fingerprint = match self.config.matching {
+            MatchStrategy::Hybrid => Fingerprint::for_matching(body),
+            MatchStrategy::Prefix => None,
         };
+        let large = fingerprint.as_ref().filter(|_| by_fingerprint);
+        let candidates = self.snapshot_scope(body.len(), scope, Instant::now());
+        let base = best(score(candidates, body, large.map(Arc::as_ref)));
         let store = self.config.max_bytes > 0
             && body.len() >= self.config.min_base_bytes
             && body.len() <= self.config.max_base_bytes
@@ -679,6 +656,38 @@ impl<S: Clone + Eq> ScopedRing<S> {
     pub(crate) fn confirm_store(&self, store: StoreRequest, body: Bytes, scope: S) {
         self.insert_confirmed(store.hash, body, store.fingerprint, scope, None);
     }
+}
+
+/// Shared bytes, confirmation order, and the base they describe.
+type Scored = (usize, usize, Base);
+
+/// Score each candidate against `body`: by block overlap with `fingerprint`
+/// when there is one, which drops candidates that share too little or were
+/// never fingerprinted, and otherwise by common prefix.
+fn score(
+    candidates: Vec<(Base, Option<Arc<Fingerprint>>)>,
+    body: &[u8],
+    fingerprint: Option<&Fingerprint>,
+) -> Vec<Scored> {
+    candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, (base, confirmed))| {
+            let shared = match fingerprint {
+                Some(current) => current.reuse_score(confirmed.as_deref()?)?,
+                None => common_prefix_len(&base.body, body),
+            };
+            Some((shared, order, base))
+        })
+        .collect()
+}
+
+/// The base sharing the most bytes, the most recently confirmed on a tie.
+fn best(scored: Vec<Scored>) -> Option<Base> {
+    scored
+        .into_iter()
+        .max_by_key(|(shared, order, _)| (*shared, *order))
+        .map(|(_, _, base)| base)
 }
 
 /// Bounded, credential-scoped history for a single route.
@@ -883,6 +892,7 @@ fn frame(
 }
 
 /// Why a zstd or `dcz` frame could not be decoded.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecompressError {
     InvalidDczHeader,
@@ -917,6 +927,11 @@ impl std::error::Error for DecompressError {}
 /// Restore a `dcz` wire body against `base`, enforcing a content checksum,
 /// `max_window_bytes` (a power of two in `1024..=MAX_WINDOW_BYTES`), and
 /// `max_body_bytes`.
+///
+/// The hash the header names is not compared with `base`: hashing a base on
+/// every request would cost more than the decode. Look the base up by the hash
+/// [`parse_header`] returns. A base other than the one the sender used fails
+/// the frame's checksum and is reported as [`DecompressError::InvalidStream`].
 pub fn decompress(
     wire: &[u8],
     base: &[u8],
@@ -1461,6 +1476,34 @@ mod tests {
         assert_eq!(ring.prune_expired_at(future), 1);
         assert!(ring.is_empty());
         assert_eq!(ring.bytes(), 0);
+    }
+
+    /// The ring recovers a poisoned lock, so a predicate that panics halfway
+    /// through must not leave bytes subtracted for entries that are still there.
+    #[test]
+    fn a_panicking_predicate_leaves_the_ring_and_its_byte_count_intact() {
+        let ring = ScopedRing::<u8>::default();
+        let bodies: Vec<Bytes> = (0..4u8).map(|n| Bytes::from(vec![n; 16])).collect();
+        for (scope, body) in (0..4u8).zip(&bodies) {
+            ring.confirm(sha256(body), body.clone(), scope);
+        }
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ring.forget_scopes_where(|scope| {
+                assert!(*scope < 2, "predicate failure under test");
+                true
+            });
+        }));
+        assert!(panicked.is_err());
+
+        assert_eq!(ring.len(), 4);
+        assert_eq!(ring.bytes(), 4 * 16);
+        // Order survives too: expiry and eviction both take the oldest first.
+        let scopes: Vec<u8> = ring.lock().confirmed.iter().map(|e| e.scope).collect();
+        assert_eq!(scopes, [0, 1, 2, 3]);
+        ring.forget_scopes_where(|scope| *scope < 2);
+        assert_eq!(ring.len(), 2);
+        assert_eq!(ring.bytes(), 2 * 16);
     }
 
     #[test]

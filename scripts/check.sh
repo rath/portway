@@ -13,6 +13,9 @@ cargo test --locked --workspace --doc --all-features
 cargo test --locked -p portway-core --all-targets --no-default-features
 cargo clippy --locked -p portway-core --all-targets --no-default-features -- -D warnings
 cargo test --locked -p portway-core --doc --no-default-features
+# The README's dictionary example is a doctest only with the default features.
+# This is the same code, run where the README says it also works.
+cargo run --locked -p portway-core --no-default-features --example dictionary
 cargo test --locked -p portway-core --all-targets --no-default-features --features receiver
 cargo clippy --locked -p portway-core --all-targets --no-default-features --features receiver -- -D warnings
 cargo test --locked -p portway-core --doc --no-default-features --features receiver

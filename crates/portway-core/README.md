@@ -65,10 +65,20 @@ ring.confirm(hash, first.clone(), ("upstream-a", 1));
 let next = b"{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},{\"role\":\"user\",\"content\":\"next\"}]}";
 let best = &ring.ranked(next, &("upstream-a", 1))[0];
 let wire = dict::compress(next, &best.base, 3)?;
+
+// The other end finds its copy of the base by the hash the header names.
+let (named, _) = dict::parse_header(&wire).ok_or("not a dcz body")?;
+assert_eq!(named, hash);
 let restored = dict::decompress(&wire, &first, next.len(), dict::MAX_WINDOW_BYTES)?;
 assert_eq!(restored, next);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+`dict::decompress` does not compare the named hash with the base it is given;
+a base other than the sender's fails the frame's checksum. The same code is a
+buildable
+[dictionary example](https://github.com/rath/portway/blob/main/crates/portway-core/examples/dictionary.rs),
+which the checks run without the default features.
 
 ## Forward
 

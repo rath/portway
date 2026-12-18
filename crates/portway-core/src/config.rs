@@ -97,7 +97,7 @@ impl std::str::FromStr for DictionaryPreference {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ForwarderConfig {
-    /// Standalone configuration supplies this from the top-level [timeouts].
+    /// Standalone configuration supplies this from the top-level `[timeouts]`.
     #[serde(skip)]
     pub timeouts: TimeoutConfig,
     pub coding: CodingPreference,
