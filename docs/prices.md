@@ -6,7 +6,8 @@ copy into `portway.toml`. Checked against
 2026-11-18 for GPT-6.2 Astra and GPT-6.2 Sol and on 2026-10-26 for the
 earlier OpenAI models,
 [Anthropic's pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-on 2026-11-10 and
+on 2026-12-21 for Claude Opus 5.6 and Sonnet 5.6 and on 2026-11-10 for the
+earlier Anthropic models, and
 [Kimi's API pricing](https://platform.kimi.ai/docs/pricing/chat) on
 2026-10-23. The Google Antigravity rates were checked on 2026-11-24.
 GPT-6.3 Astra's Standard and Fast rates were checked against its
@@ -552,6 +553,13 @@ Opus 5. Its cache reads use the model's cache multiplier on the fast input
 rate (0.025 times on Fable 5.2, 0.05 times on Opus 5.5, 0.1 times on Opus 5).
 The other models on Anthropic's page take the same shape.
 
+Opus 5.6 and Sonnet 5.6 match their respective 5.5 models' standard and cache
+rates. Opus 5.6 Fast is available on Google Cloud at launch. On the
+Anthropic-managed service it costs $8 input, $40 output, $0.40 cache read,
+$10 for 5-minute cache writes and $16 for 1-hour cache writes per million
+tokens. The Opus 5.6 table below covers the first-party Claude API, where Fast
+is still pending. [Fast mode availability](https://platform.claude.com/docs/en/build-with-claude/fast-mode#feature-availability)
+
 ```toml
 [prices."claude-fable-5-2"]
 input = 8.0
@@ -576,6 +584,14 @@ cache_read = 0.25
 cache_write = 12.5
 cache_write_5m = 12.5
 cache_write_1h = 20.0
+
+[prices."claude-opus-5-6"]
+input = 4.0
+output = 20.0
+cache_read = 0.2
+cache_write = 5.0
+cache_write_5m = 5.0
+cache_write_1h = 8.0
 
 [prices."claude-opus-5-5"]
 input = 4.0
@@ -608,6 +624,14 @@ cache_read = 1.0
 cache_write = 12.5
 cache_write_5m = 12.5
 cache_write_1h = 20.0
+
+[prices."claude-sonnet-5-6"]
+input = 2.0
+output = 10.0
+cache_read = 0.1
+cache_write = 2.5
+cache_write_5m = 2.5
+cache_write_1h = 4.0
 
 [prices."claude-sonnet-5-5"]
 input = 2.0
