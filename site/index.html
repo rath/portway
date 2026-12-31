@@ -357,9 +357,10 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
         <li>
           <p><strong>Turn 2 names turn 1 by hash.</strong> It travels as DCZ: a 40-byte header
           carrying the dictionary's SHA-256, then a checksummed zstd frame compressed against it.
-          The sender keeps up to eight confirmed bodies per route. Below 2 MiB it picks the
-          longest shared prefix. At 2 MiB and above it checks for matching blocks throughout the
-          new body and waits for at least one third to recur before requesting storage.</p>
+          By default, the sender keeps up to eight confirmed bodies per route. Below 2 MiB it
+          picks the longest shared prefix. At 2 MiB and above it checks for matching blocks
+          throughout the new body and, by default, waits for at least one third to recur before
+          requesting storage.</p>
         </li>
       </ol>
 
@@ -395,6 +396,7 @@ python3 scripts/bench.py --turns 20 --context-kb 1024</code></pre>
     <li><a href="https://github.com/rath/portway/blob/main/docs/operations.md">Operations</a></li>
     <li><a href="https://github.com/rath/portway/blob/main/docs/protocol.md">Protocol</a></li>
     <li><a href="https://github.com/rath/portway/blob/main/SECURITY.md">Security</a></li>
+    <li><a href="https://github.com/rath/portway/releases">Changelog</a></li>
   </ul>
 </section>
 
