@@ -245,39 +245,36 @@ async fn pool_limits_belong_to_one_router() {
 }
 
 #[tokio::test]
-async fn ring_limits_and_lru_touch_preserve_exact_round_trips() {
-    for lru_touch in [false, true] {
-        let cfg = ForwarderConfig {
-            level: 3,
-            min_bytes: 64,
-            ring_max_entries: Some(4),
-            ring_max_entries_per_scope: Some(2),
-            ring_max_bytes: Some(16 << 20),
-            ring_ttl_seconds: Some(600),
-            lru_touch,
-            ..ForwarderConfig::default()
-        };
-        let c = chain(&cfg, None).await;
-        for turn in 0..12u32 {
-            let extra_turns: String = (0..=turn)
-                .map(|t| {
-                    format!(
-                        ",{{\"role\":\"user\",\"content\":\"turn-{t}-{}\"}}",
-                        "history".repeat(256)
-                    )
-                })
-                .collect();
-            let body = Bytes::from(format!(
-                "{{\"model\":\"model-a\",\"messages\":[{{\"role\":\"user\",\"content\":\"seed\"}}{extra_turns}]}}"
-            ));
-            assert_eq!(send(&c.sender, body.clone()).await, body);
-        }
-        assert_eq!(c.receiver.snapshot()["dict_misses"], 0);
-        assert!(
-            hits(&c.receiver) >= 8,
-            "snapshot={:?} stats={:?}",
-            c.receiver.snapshot(),
-            c.sender.routes()[0].1.view()
-        );
+async fn ring_limits_preserve_exact_round_trips() {
+    let cfg = ForwarderConfig {
+        level: 3,
+        min_bytes: 64,
+        ring_max_entries: Some(4),
+        ring_max_entries_per_scope: Some(2),
+        ring_max_bytes: Some(16 << 20),
+        ring_ttl_seconds: Some(600),
+        ..ForwarderConfig::default()
+    };
+    let c = chain(&cfg, None).await;
+    for turn in 0..12u32 {
+        let extra_turns: String = (0..=turn)
+            .map(|t| {
+                format!(
+                    ",{{\"role\":\"user\",\"content\":\"turn-{t}-{}\"}}",
+                    "history".repeat(256)
+                )
+            })
+            .collect();
+        let body = Bytes::from(format!(
+            "{{\"model\":\"model-a\",\"messages\":[{{\"role\":\"user\",\"content\":\"seed\"}}{extra_turns}]}}"
+        ));
+        assert_eq!(send(&c.sender, body.clone()).await, body);
     }
+    assert_eq!(c.receiver.snapshot()["dict_misses"], 0);
+    assert!(
+        hits(&c.receiver) >= 8,
+        "snapshot={:?} stats={:?}",
+        c.receiver.snapshot(),
+        c.sender.routes()[0].1.view()
+    );
 }

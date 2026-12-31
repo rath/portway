@@ -31,6 +31,5 @@ ring_max_entries = 4096
 # that names an older one pays an extra round trip, so stay within that count.
 ring_max_entries_per_scope = 32
 ring_max_bytes = 8589934592         # 8GiB of confirmed bodies
-ring_ttl_seconds = 86400            # 24 hours idle expiry with lru_touch enabled
-lru_touch = true                    # LRU eviction and sliding idle TTL
+ring_ttl_seconds = 86400            # 24 hours maximum age before expiry
 seed_large_first_turn = true        # Seed dictionaries on bodies >= 2 MiB immediately

@@ -125,11 +125,8 @@ pub struct ForwarderConfig {
     /// ring's default of 64MiB; `0` keeps none).
     pub ring_max_bytes: Option<usize>,
     /// Seconds before a confirmed body expires (`None` for no expiry), counted
-    /// from its confirmation, or from its last use with `lru_touch`.
+    /// from its confirmation.
     pub ring_ttl_seconds: Option<u64>,
-    /// Evict and expire confirmed bodies by last use rather than by
-    /// confirmation, as a receiver does.
-    pub lru_touch: bool,
     /// Ask for a body of 2MiB or more to be stored the first time it is seen,
     /// rather than once similar content has recurred.
     pub seed_large_first_turn: bool,
@@ -154,7 +151,6 @@ impl Default for ForwarderConfig {
             ring_max_entries_per_scope: None,
             ring_max_bytes: None,
             ring_ttl_seconds: None,
-            lru_touch: false,
             seed_large_first_turn: false,
             probe_path: None,
             telemetry: Arc::default(),
@@ -224,7 +220,6 @@ mod tests {
         assert_eq!(defaults.ring_max_entries_per_scope, None);
         assert_eq!(defaults.ring_max_bytes, None);
         assert_eq!(defaults.ring_ttl_seconds, None);
-        assert!(!defaults.lru_touch);
         assert!(!defaults.seed_large_first_turn);
         assert_eq!(defaults.pool, crate::pool::PoolConfig::default());
 
@@ -234,7 +229,6 @@ mod tests {
             // A zero budget keeps no bodies, which is a setting, not an error.
             ring_max_bytes: Some(0),
             ring_ttl_seconds: Some(3600),
-            lru_touch: true,
             seed_large_first_turn: true,
             pool: crate::pool::PoolConfig {
                 max_idle: 64,

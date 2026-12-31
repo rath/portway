@@ -397,7 +397,6 @@ impl Forwarder {
             dict: AtomicBool::new(false),
             ring: Ring::new(ring).expect("validated sender ring config"),
             prepare: dict::PreparePolicy {
-                touch_selected: args.lru_touch,
                 seed_large_first_turn: args.seed_large_first_turn,
             },
             level: args.level,
@@ -1738,7 +1737,6 @@ mod tests {
             ring_max_entries_per_scope: Some(16),
             ring_max_bytes: Some(1 << 30),
             ring_ttl_seconds: Some(3600),
-            lru_touch: true,
             seed_large_first_turn: true,
             ..ForwarderConfig::default()
         });
@@ -1755,7 +1753,6 @@ mod tests {
         assert_eq!(
             tuned.prepare,
             dict::PreparePolicy {
-                touch_selected: true,
                 seed_large_first_turn: true,
             }
         );

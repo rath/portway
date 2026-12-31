@@ -494,8 +494,7 @@ min_bytes = 1024
 | `ring_max_entries` | `8` | Confirmed bodies a sender keeps per route, across all credential contexts |
 | `ring_max_entries_per_scope` | unset | Confirmed bodies a sender keeps per credential context |
 | `ring_max_bytes` | `67108864` | Bytes of confirmed bodies a sender keeps per route (64MiB); `0` keeps none |
-| `ring_ttl_seconds` | unset | Seconds until a confirmed body expires, counted from its confirmation, or from its last use with `lru_touch` |
-| `lru_touch` | `false` | Evict and expire confirmed bodies by last use instead of by confirmation |
+| `ring_ttl_seconds` | unset | Seconds until a confirmed body expires, counted from its confirmation |
 | `seed_large_first_turn` | `false` | Ask the receiver to store a body of 2MiB or more on first sight, instead of once similar content recurs |
 | `probe_path` | `/health` | Absolute fallback origin path, without query |
 
@@ -541,8 +540,8 @@ receiver no longer holds pays one extra round trip and then forgets it. To
 avoid that, keep `ring_max_entries_per_scope` at or below the receiver's
 `dictionaries_per_scope`, `ring_ttl_seconds` at or below its
 `dictionary_ttl_seconds`, and the senders' combined `ring_max_bytes` at or
-below its `dictionary_bytes`. A receiver already evicts by last use; `lru_touch`
-makes the sender follow the same order.
+below its `dictionary_bytes`. A sender evicts oldest-confirmed bodies first
+(FIFO); a receiver evicts by last use.
 
 CLI overrides: `--host`, `--port`, `--upstream`, `--coding`, `--dict`, `--level`,
 `--min-bytes`, `--max-body-bytes`, `--probe-path`.

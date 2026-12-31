@@ -765,7 +765,6 @@ ring_max_entries = 2048
 ring_max_entries_per_scope = 16
 ring_max_bytes = 268435456
 ring_ttl_seconds = 3600
-lru_touch = true
 seed_large_first_turn = true
 
 [pool]
@@ -778,7 +777,6 @@ idle_timeout_seconds = 600
         assert_eq!(config.compression.ring_max_entries_per_scope, Some(16));
         assert_eq!(config.compression.ring_max_bytes, Some(256 << 20));
         assert_eq!(config.compression.ring_ttl_seconds, Some(3600));
-        assert!(config.compression.lru_touch);
         assert!(config.compression.seed_large_first_turn);
         assert_eq!(config.pool.max_idle, 32);
         assert_eq!(config.pool.idle_timeout_seconds, 600);
@@ -799,7 +797,6 @@ idle_timeout_seconds = 600
         assert_eq!(router.config().pool.max_idle, 128);
         assert_eq!(router.config().pool.idle_timeout_seconds, 600);
         assert_eq!(router.config().level, 3);
-        assert!(router.config().lru_touch);
         assert!(router.config().seed_large_first_turn);
         assert_eq!(router.config().ring_max_bytes, Some(8 << 30));
         assert_eq!(router.config().ring_ttl_seconds, Some(86400));

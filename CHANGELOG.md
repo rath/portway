@@ -14,14 +14,14 @@ version may contain breaking changes.
 - `portway-core` adds `record_tcp_stats` to `ForwarderConfig` and `tcp_stats`
   to `RequestRecord`. Use `false` and `None` respectively in existing struct literals.
 - `portway-core` adds `ring_max_entries`, `ring_max_entries_per_scope`,
-  `ring_max_bytes`, `ring_ttl_seconds`, `lru_touch`, `seed_large_first_turn`
-  and `pool` to `ForwarderConfig`. Use `None`, `false` and
-  `PoolConfig::default()` respectively in existing struct literals.
+  `ring_max_bytes`, `ring_ttl_seconds`, `seed_large_first_turn` and `pool`
+  to `ForwarderConfig`. Use `None`, `false` and `PoolConfig::default()`
+  respectively in existing struct literals.
 
 ### Added
 
 - `[compression]` options `ring_max_entries`, `ring_max_entries_per_scope`,
-  `ring_max_bytes`, `ring_ttl_seconds`, `lru_touch` and `seed_large_first_turn`
+  `ring_max_bytes`, `ring_ttl_seconds` and `seed_large_first_turn`
   size a sender's dictionary history for many concurrent sessions, and the
   top-level `[pool]` options `max_idle` and `idle_timeout_seconds` size its
   warm connection pools. Left unset, they change nothing. See
