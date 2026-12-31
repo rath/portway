@@ -24,8 +24,11 @@ up its history with SQLite before the first start of the new version.
 ```sh
 cd /path/to/runtime &&
   mkdir -m 700 rollback-v9 &&
-  sqlite3 -readonly db.sqlite3 ".backup 'rollback-v9/db.sqlite3'"
+  sqlite3 db.sqlite3 ".backup 'rollback-v9/db.sqlite3'"
 ```
+
+Open the database without `-readonly`: the `sqlite3` shipped with macOS cannot
+open a stopped recorder's database read-only, and leaves an empty backup file.
 
 For rollback, stop the new recorder and run the old binary with the same
 configuration and `--data-dir /path/to/runtime/rollback-v9`. This starts with
